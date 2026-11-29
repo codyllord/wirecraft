@@ -39,7 +39,8 @@ fn sweep(engine: &std::path::Path, job: &Job) -> Result<Vec<FreqResult>, String>
         step_mhz: 2.0 * job.span * job.freq_mhz / f64::from(SWEEP_POINTS - 1),
         count: SWEEP_POINTS,
     };
-    let mesh = Mesh::new(&job.antenna, range.stop_mhz());
+    // the same mesh as the figures beside the plot, so the curve agrees with them at freq_mhz
+    let mesh = Mesh::new(&job.antenna, job.freq_mhz).refined();
     nec::solve(engine, &job.antenna, &mesh, range, Request::Impedance).map_err(|e| e.to_string())
 }
 
@@ -126,6 +127,21 @@ mod tests {
                 a.gain_test
             );
         }
+    }
+
+    #[test]
+    fn sweep_agrees_with_the_headline_figure() {
+        // an end-fed wire is the case where different meshes give visibly different answers
+        let out = analyse(&nec::default_engine(), &job(Kind::Efhw, 14.1));
+        let a = out.analysis.unwrap();
+        let middle = &a.sweep.unwrap()[SWEEP_POINTS as usize / 2];
+        let headline = a.convergence.fine.feed;
+        assert!((middle.freq_mhz - 14.1).abs() < 1e-3);
+        assert!(
+            (middle.feed.r_ohm - headline.r_ohm).abs() < 0.005 * headline.r_ohm,
+            "{:?} vs {headline:?}",
+            middle.feed
+        );
     }
 
     #[test]
