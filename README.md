@@ -1,6 +1,6 @@
 # antenna-studio: design ham antennas, view their patterns, account for every lost watt
 
-Runs on: a Linux desktop, by hand. No service, cron or port. Status: phase 4 (desktop app with 3D pattern and current, power budget; command line).
+Runs on: a Linux desktop, by hand. No service, cron or port. Status: phases 0-6 (desktop app with wire editor, optimiser, 3D pattern and current, power budget; command line).
 Deploy: none; `cargo run` from this checkout.
 Config & secrets: no secrets. `ANTENNA_NEC_ENGINE` overrides the engine path,
 `ANTENNA_NECPP_PREFIX` the install prefix used by the build script (set both together).
@@ -42,9 +42,7 @@ gain over 0.2 dB or efficiency over 2 points. End-fed antennas fail on impedance
 
 Pick a template, set the frequency, edit dimensions (drag a value or double-click to type).
 Results recompute as you change things. Template sizes are starting points near resonance,
-not optimised designs. For a project opened from a file, wires and ground are fixed; coils, traps and station
-settings can be changed.
-Save never overwrites an existing file. Pattern cuts go through the strongest direction.
+not optimised designs. Save never overwrites an existing file. Pattern cuts go through the strongest direction.
 The 3D view turns by dragging, zooms on the antenna with the wheel, pans with a right-drag, and its lower edge can be dragged; "Close up" frames the wires alone. A Yagi's
 boom is drawn for orientation only; it is not part of the simulation.
 
@@ -53,6 +51,15 @@ over the same 30 dB range as the polar plots; its size has no meaning in metres.
 the current along each wire, with the curve crossing to the other side where the phase reverses
 along that wire (phase between different wires is not shown).
 **Large view** gives the 3D view the whole middle of the window.
+
+**Edit wires** turns a template into a free antenna: edit end coordinates and diameters, add,
+split and delete wires, join ends, move the feed, with undo and redo (Ctrl+Z, Ctrl+Y). A project
+or a deck opened from a file is editable the same way. There is no dragging in the 3D view.
+
+**NEC decks:** Open and the command line read `.nec` files (CM, CE, GW, GS, GE, GN, LD types 0, 1
+and 5, EX 0, FR, EN). Other geometry cards (GM, GX, GR, GA, GH, patches) are refused rather than
+skipped; other cards are skipped with a warning. Export writes a `.nec` beside the project name;
+coax, tuner and other station data do not go into a deck.
 
 **Optimise** (templates only) changes the ticked dimensions, up to 25% either way, towards the
 ticked goals: resonance, SWR, gain or front-to-back towards azimuth 0. Whatever the goals, SWR is

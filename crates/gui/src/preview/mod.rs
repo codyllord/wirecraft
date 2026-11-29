@@ -20,6 +20,8 @@ pub struct Layers {
     pub current: bool,
     /// Give the view the whole middle of the window.
     pub large: bool,
+    /// Wire to pick out, for the editor.
+    pub highlight: Option<usize>,
 }
 
 impl Default for Layers {
@@ -28,6 +30,7 @@ impl Default for Layers {
             pattern: true,
             current: false,
             large: false,
+            highlight: None,
         }
     }
 }

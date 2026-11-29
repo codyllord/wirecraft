@@ -1,6 +1,8 @@
 //! Application state, and the link between edits and the solver.
 
 use crate::compare::Kept;
+use crate::editor::Editor;
+use crate::history::History;
 use crate::station::Station;
 use crate::worker::{Job, Outcome, Worker};
 use crate::{form, optimise, preview, results};
@@ -10,8 +12,8 @@ const START_FREQ_MHZ: f64 = 14.1;
 
 pub enum Source {
     Template(Template),
-    /// Opened from a project file: wires and ground are fixed, loads and station editable.
-    File(Box<Antenna>),
+    /// Wires edited by hand, or opened from a file.
+    Custom(Box<Antenna>),
 }
 
 pub struct App {
@@ -26,6 +28,11 @@ pub struct App {
     pub show_smith: bool,
     pub optimiser: optimise::Optimiser,
     pub kept: Option<Kept>,
+    pub editor: Editor,
+    /// The last hand-edited antenna that was replaced, so it can be brought back.
+    pub aside: Option<(Antenna, Vec<Load>)>,
+    /// Undo steps for a custom antenna and its loads.
+    pub history: History<Snapshot>,
     pub path: String,
     pub file_note: String,
     pub view: preview::View,
@@ -51,6 +58,9 @@ impl App {
             show_smith: false,
             optimiser: optimise::Optimiser::default(),
             kept: None,
+            editor: Editor::default(),
+            aside: None,
+            history: History::new(Snapshot::default()),
             path: "antenna.toml".into(),
             file_note: String::new(),
             view: preview::View::default(),
@@ -75,14 +85,30 @@ impl App {
                 let copper = self.copper.then_some(form::COPPER_S_M);
                 t.build(self.ground, copper)
             }
-            Source::File(a) => (**a).clone(),
+            Source::Custom(a) => (**a).clone(),
         };
         antenna.loads = self.loads.clone();
         self.station.apply(&mut antenna);
         antenna
     }
 
+    /// Keep a hand-edited antenna before something else takes its place.
+    pub fn set_aside(&mut self) {
+        if let Source::Custom(a) = &self.source {
+            self.aside = Some(((**a).clone(), self.loads.clone()));
+        }
+    }
+
+    pub fn restore_aside(&mut self) {
+        if let Some((mut antenna, loads)) = self.aside.take() {
+            antenna.loads = loads;
+            self.set_aside();
+            self.use_custom(antenna);
+        }
+    }
+
     pub fn use_template(&mut self, kind: Kind) {
+        self.set_aside();
         let template = Template::sized(kind, self.freq_mhz);
         // the coax stays; the transformer belongs to the antenna
         let built = template.build(self.ground, None);
@@ -103,49 +129,85 @@ impl App {
         });
     }
 
-    /// Load `self.path`. True if the antenna changed.
-    pub fn open(&mut self) -> bool {
-        let read = std::fs::read_to_string(&self.path)
-            .map_err(|e| e.to_string())
-            .and_then(|text| Antenna::from_toml(&text).map_err(|e| e.to_string()));
-        match read {
-            Ok(antenna) => {
-                self.file_note = format!("opened {}", antenna.name);
-                self.station.load(&antenna);
-                self.loads = antenna.loads.clone();
-                self.source = Source::File(Box::new(antenna));
-                true
-            }
-            Err(e) => {
-                self.file_note = format!("cannot open: {e}");
-                false
+    /// Make `antenna` the thing being edited, with a fresh undo history.
+    pub fn use_custom(&mut self, antenna: Antenna) {
+        self.loads = antenna.loads.clone();
+        self.history = History::new(Snapshot::of(&antenna, &self.loads));
+        self.editor = Editor::default();
+        self.source = Source::Custom(Box::new(antenna));
+    }
+
+    /// Note an edit once it is finished, not on every frame of a drag.
+    fn remember(&mut self, ctx: &egui::Context) {
+        if let Source::Custom(a) = &self.source {
+            // nor half way through typing a number or a name
+            if !ctx.input(|i| i.pointer.any_down()) && !ctx.egui_wants_keyboard_input() {
+                self.history.record(&Snapshot::of(a, &self.loads));
             }
         }
     }
 
-    /// Write `self.path`, never over an existing file.
-    pub fn save(&mut self) {
-        let written = self
-            .antenna()
-            .to_toml()
-            .map_err(|e| e.to_string())
-            .and_then(|text| write_new(&self.path, &text));
-        self.file_note = match written {
-            Ok(()) => format!("saved {}", self.path),
-            Err(e) => format!("cannot save: {e}"),
+    pub fn step_history(&mut self, redo: bool) {
+        let state = if redo {
+            self.history.redo()
+        } else {
+            self.history.undo()
         };
+        let Some(state) = state else { return };
+        if let (Source::Custom(a), Some(antenna)) = (&mut self.source, state.antenna) {
+            **a = antenna;
+            self.loads = state.loads;
+            // keep the selection; only the name being shown is out of date
+            self.editor.forget_name();
+            self.recompute();
+        }
+    }
+
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        use egui::{Key, KeyboardShortcut, Modifiers};
+        // a text box keeps its own undo
+        if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        let pressed = |modifiers, key| {
+            ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(modifiers, key)))
+        };
+        let redo = pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
+            || pressed(Modifiers::COMMAND, Key::Y);
+        if redo {
+            self.step_history(true);
+        } else if pressed(Modifiers::COMMAND, Key::Z) {
+            self.step_history(false);
+        }
     }
 }
 
-fn write_new(path: &str, text: &str) -> Result<(), String> {
+pub fn write_new(path: &str, text: &str) -> Result<(), String> {
     use std::io::Write;
     std::fs::File::create_new(path)
         .and_then(|mut f| f.write_all(text.as_bytes()))
         .map_err(|e| e.to_string())
 }
 
+/// One undo step. The ground and wire material travel inside the antenna.
+#[derive(Clone, Default, PartialEq)]
+pub struct Snapshot {
+    antenna: Option<Antenna>,
+    loads: Vec<Load>,
+}
+
+impl Snapshot {
+    fn of(antenna: &Antenna, loads: &[Load]) -> Self {
+        Snapshot {
+            antenna: Some(antenna.clone()),
+            loads: loads.to_vec(),
+        }
+    }
+}
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.shortcuts(ui.ctx());
         while let Ok(outcome) = self.worker.outcomes.try_recv() {
             self.outcome = Some(outcome);
         }
@@ -160,6 +222,7 @@ impl eframe::App for App {
                 egui::ScrollArea::vertical().show(ui, |ui| results::numbers(self, ui));
             });
         egui::CentralPanel::default().show(ui, |ui| results::plots(self, ui));
+        self.remember(ui.ctx());
     }
 }
 

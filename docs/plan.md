@@ -27,7 +27,7 @@ far field; the rest is our own math.
 | 2 first app | templates (dipole, vertical, EFHW, Yagi), form, wire preview, polar plots, SWR sweep | M (done) |
 | 3 efficiency | loss waterfall, coax library, transformers, coils, match calculator, Smith chart | M |
 | 4 3D (done) | pattern surface, current distribution, ground | M |
-| 5 editor | freeform wires, undo, `.nec` import/export | L |
+| 5 editor | freeform wires, undo, `.nec` import/export | L (done) |
 | 6 optimizer | trim to resonance, parameter search, A/B overlay | M (done) |
 | 7 real world | NanoVNA import, PSKReporter spots over the pattern, takeoff angle vs distance | M |
 

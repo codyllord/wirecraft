@@ -97,7 +97,9 @@ fn load_cards(d: &mut String, a: &Antenna, mesh: &Mesh, freq_mhz: f64) {
 /// Render an antenna, cut as `mesh`, as a NEC-2 deck. Wire tags are wire order from 1.
 pub fn deck(a: &Antenna, mesh: &Mesh, sweep: Sweep, request: Request) -> Result<String, Error> {
     validate(a, mesh, sweep, request)?;
-    let mut d = String::from("CM antenna-studio\nCE\n");
+    // one comment line: a newline in the name must not become a card of its own
+    let name = a.name.replace(['\r', '\n'], " ");
+    let mut d = format!("CM {name}\nCE\n");
     geometry_cards(&mut d, a, mesh);
     // solve() gives a sweep with coil Q one deck per frequency; a hand-made deck gets the middle
     load_cards(&mut d, a, mesh, (sweep.start_mhz + sweep.stop_mhz()) / 2.0);
@@ -173,7 +175,7 @@ mod tests {
             Request::Pattern { step_deg: 5 },
         )
         .unwrap();
-        let want = "CM antenna-studio\nCE\n\
+        let want = "CM loaded\nCE\n\
             GW 1 21 0.000000 -5.000000 10.000000 0.000000 5.000000 10.000000 0.001000\n\
             GE 1\n\
             LD 5 0 0 0 5.8e7\n\

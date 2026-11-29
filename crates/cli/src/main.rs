@@ -1,4 +1,5 @@
-//! antenna: headless front end. Reads a TOML project file, prints to stdout, errors to stderr.
+//! antenna: headless front end. Reads a TOML project file or a NEC .nec deck, prints to
+//! stdout, errors to stderr.
 //! Exit 0 ok, 1 failed (including a model with errors), 2 bad usage.
 
 mod commands;

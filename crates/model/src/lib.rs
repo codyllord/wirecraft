@@ -11,7 +11,7 @@ pub use mesh::{wavelength_m, Mesh};
 pub use template::{Field, Kind, Template};
 
 /// An antenna as written in a project file.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Antenna {
     pub name: String,
@@ -36,7 +36,7 @@ pub struct Antenna {
     pub measured: Option<Measured>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Ground {
     // empty braces, not unit variants: serde would accept stray keys on those
@@ -55,7 +55,7 @@ impl Default for Ground {
 }
 
 /// A straight wire. The z axis is height above ground.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Wire {
     pub name: String,
@@ -79,7 +79,7 @@ impl Wire {
 }
 
 /// The source, `at` a fraction of the way along a wire (0 = start, 0.5 = middle).
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Feed {
     pub wire: String,
@@ -129,7 +129,7 @@ pub enum TunerKind {
 }
 
 /// The Q defaults are typical guesses, not figures for any particular tuner.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TunerSettings {
     pub kind: TunerKind,
@@ -165,7 +165,7 @@ fn network_q() -> f64 {
     3.0
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Feedline {
     /// A name known to the `rf` crate, e.g. "RG-8X".
@@ -183,7 +183,7 @@ pub enum MeasuredAt {
 }
 
 /// An impedance from an analyser, e.g. a NanoVNA. Only used at its own frequency.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Measured {
     pub r_ohm: f64,
@@ -202,7 +202,7 @@ fn one() -> f64 {
 
 /// Lumped parts inserted in a wire: loading coil, resistor, capacitor or trap. R, L and C are in
 /// series with each other unless `parallel`. Zero means absent.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Load {
     pub wire: String,

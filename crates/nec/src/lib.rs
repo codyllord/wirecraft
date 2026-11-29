@@ -4,11 +4,13 @@
 
 mod analyze;
 mod deck;
+mod import;
 mod parse;
 mod run;
 
 pub use analyze::{average_gain_test, converge, solve, Convergence};
 pub use deck::{deck, Request, Sweep};
+pub use import::{import, Imported};
 pub use parse::{parse, FreqResult, Impedance, Losses, PatternPoint, PowerBudget, SegmentCurrent};
 pub use run::{default_engine, run};
 
@@ -21,6 +23,8 @@ pub enum Error {
     Engine(String),
     /// The listing did not look the way we expect.
     Parse(String),
+    /// A deck from elsewhere that cannot be imported.
+    Deck(String),
 }
 
 impl std::fmt::Display for Error {
@@ -29,6 +33,7 @@ impl std::fmt::Display for Error {
             Error::Model(m) => write!(f, "bad model: {m}"),
             Error::Engine(m) => write!(f, "engine: {m}"),
             Error::Parse(m) => write!(f, "cannot parse listing: {m}"),
+            Error::Deck(m) => write!(f, "cannot import deck: {m}"),
         }
     }
 }
