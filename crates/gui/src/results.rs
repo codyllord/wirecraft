@@ -173,13 +173,18 @@ fn swr_plot(ui: &mut Ui, sweep: &[FreqResult], reference_ohm: f64, job: &Job) {
 
 pub fn plots(app: &mut App, ui: &mut Ui) {
     let antenna = app.antenna();
-    preview::show(ui, &antenna, &mut app.view, ui.available_height() * 0.3);
+    // its own resizable panel, so the view can be given as much room as wanted
+    let tallest = (ui.available_height() - 200.0).max(200.0);
+    egui::Panel::top("preview")
+        .resizable(true)
+        .default_size(280.0)
+        .size_range(160.0..=tallest)
+        .show(ui, |ui| preview::show(ui, &antenna, &mut app.view));
     let Some(outcome) = &app.outcome else { return };
     let Ok(analysis) = &outcome.analysis else {
         return;
     };
     let solved = &outcome.job.antenna;
-    ui.separator();
     patterns(ui, &analysis.convergence.fine, solved.is_grounded());
     ui.separator();
     match &analysis.sweep {
