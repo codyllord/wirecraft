@@ -10,6 +10,8 @@ pub struct View {
     /// Tilt towards a top view, radians.
     pitch: f64,
     zoom: f64,
+    /// Moved by hand, in points.
+    pan: Vec2,
     /// Frame the wires alone, not the ground under them.
     pub close_up: bool,
 }
@@ -20,6 +22,7 @@ impl Default for View {
             yaw: -0.6,
             pitch: 0.35,
             zoom: 1.0,
+            pan: Vec2::ZERO,
             close_up: false,
         }
     }
@@ -39,6 +42,10 @@ impl View {
         self.pitch = (self.pitch + dy * 0.01).clamp(0.0, std::f64::consts::FRAC_PI_2);
     }
 
+    pub fn pan_by(&mut self, by: Vec2) {
+        self.pan += by;
+    }
+
     pub fn zoom_by(&mut self, scroll: f64) {
         self.zoom = (self.zoom * (scroll * 0.002).exp()).clamp(0.25, 20.0);
     }
@@ -53,7 +60,9 @@ impl View {
     }
 }
 
-/// Maps model points to the screen so that a set of points fills a rectangle.
+/// Maps model points to the screen so that a set of points fills a rectangle. Zooming in
+/// closes on the `focus` point (the antenna), which drifts to the middle as it grows, so it
+/// cannot be pushed out of view the way zooming about the middle of the whole scene does.
 pub struct Camera {
     view: View,
     scale: f64,
@@ -62,7 +71,7 @@ pub struct Camera {
 }
 
 impl Camera {
-    pub fn fit(view: View, points: &[Point], rect: Rect) -> Self {
+    pub fn fit(view: View, points: &[Point], focus: Point, rect: Rect) -> Self {
         let mut low = (f64::INFINITY, f64::INFINITY);
         let mut high = (f64::NEG_INFINITY, f64::NEG_INFINITY);
         for &p in points {
@@ -75,11 +84,18 @@ impl Camera {
         // leave a margin for the labels around the edges
         let room = rect.shrink2(Vec2::new(60.0, 24.0));
         let scale = (f64::from(room.width()) / wide).min(f64::from(room.height()) / tall);
+        let whole = ((low.0 + high.0) / 2.0, (low.1 + high.1) / 2.0);
+        let target = view.project(focus);
+        // 0 at no zoom, towards 1 as it grows: the focus ends up 1/zoom as far from centre
+        let shift = 1.0 - view.zoom.max(1.0).powi(-2);
         Camera {
             view,
             scale: scale.max(1e-6) * view.zoom,
-            middle: ((low.0 + high.0) / 2.0, (low.1 + high.1) / 2.0),
-            centre: rect.center(),
+            middle: (
+                whole.0 + shift * (target.0 - whole.0),
+                whole.1 + shift * (target.1 - whole.1),
+            ),
+            centre: rect.center() + view.pan,
         }
     }
 
@@ -101,6 +117,7 @@ mod tests {
             yaw: 0.0,
             pitch: 0.0,
             zoom: 1.0,
+            pan: Vec2::ZERO,
             close_up: false,
         };
         assert_eq!(view.project([1.0, 5.0, 2.0]), (1.0, 2.0));
@@ -110,10 +127,35 @@ mod tests {
     }
 
     #[test]
+    fn zooming_in_closes_on_the_focus() {
+        // like an antenna high above its ground
+        let points = [[0.0, 0.0, 0.0], [0.0, 0.0, 32.0], [20.0, 20.0, 0.0]];
+        let focus = points[1];
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 300.0));
+        let mut view = View::default();
+        let mut last = f32::INFINITY;
+        for _ in 0..8 {
+            let at = Camera::fit(view, &points, focus, rect).screen(focus);
+            let off_centre = (at - rect.center()).length();
+            assert!(
+                rect.contains(at) && off_centre <= last + 0.01,
+                "{off_centre}"
+            );
+            last = off_centre;
+            view.zoom_by(400.0);
+        }
+        // at the zoom limit it is a twentieth as far out as it started
+        let started = (Camera::fit(View::default(), &points, focus, rect).screen(focus)
+            - rect.center())
+        .length();
+        assert!(last < started / 10.0, "{last} of {started}");
+    }
+
+    #[test]
     fn everything_lands_inside_the_rectangle() {
         let points = [[-30.0, 0.0, 0.0], [30.0, 5.0, 0.0], [0.0, -8.0, 12.0]];
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 300.0));
-        let camera = Camera::fit(View::default(), &points, rect);
+        let camera = Camera::fit(View::default(), &points, points[0], rect);
         for p in points {
             assert!(rect.contains(camera.screen(p)), "{p:?}");
         }

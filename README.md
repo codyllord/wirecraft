@@ -35,5 +35,5 @@ Pick a template, set the frequency, edit dimensions (drag a value or double-clic
 Results recompute as you change things. Template sizes are starting points near resonance,
 not optimised designs. A project opened from a file is shown and solved but not editable.
 Save never overwrites an existing file. Pattern cuts go through the strongest direction.
-The 3D view turns by dragging, zooms with the wheel, and its lower edge can be dragged; "Close up" frames the wires alone. A Yagi's
+The 3D view turns by dragging, zooms on the antenna with the wheel, pans with a right-drag, and its lower edge can be dragged; "Close up" frames the wires alone. A Yagi's
 boom is drawn for orientation only; it is not part of the simulation.
