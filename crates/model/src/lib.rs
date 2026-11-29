@@ -2,29 +2,32 @@
 
 mod check;
 mod mesh;
+mod template;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub use check::{check, Issue, Severity};
 pub use mesh::{wavelength_m, Mesh};
+pub use template::{Field, Kind, Template};
 
 /// An antenna as written in a project file.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Antenna {
     pub name: String,
     #[serde(default)]
     pub ground: Ground,
     /// Conductivity of every wire in S/m; leave out for lossless wire.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub wire_conductivity_s_m: Option<f64>,
     #[serde(rename = "wire")]
     pub wires: Vec<Wire>,
     pub feed: Feed,
-    #[serde(rename = "load", default)]
+    #[serde(rename = "load", default, skip_serializing_if = "Vec::is_empty")]
     pub loads: Vec<Load>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Ground {
     // empty braces, not unit variants: serde would accept stray keys on those
@@ -43,7 +46,7 @@ impl Default for Ground {
 }
 
 /// A straight wire. The z axis is height above ground.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Wire {
     pub name: String,
@@ -51,6 +54,7 @@ pub struct Wire {
     pub end: [f64; 3],
     pub diameter_mm: f64,
     /// Fix the segment count (rounded up to odd); by default it follows the frequency.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub segments: Option<u32>,
 }
 
@@ -66,7 +70,7 @@ impl Wire {
 }
 
 /// The source, `at` a fraction of the way along a wire (0 = start, 0.5 = middle).
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Feed {
     pub wire: String,
@@ -95,7 +99,7 @@ fn one() -> f64 {
 }
 
 /// A series R-L-C inserted in a wire: loading coil, resistor or capacitor. Zero means absent.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Load {
     pub wire: String,
@@ -112,6 +116,11 @@ impl Antenna {
     /// Parse a project file.
     pub fn from_toml(text: &str) -> Result<Self, toml::de::Error> {
         toml::from_str(text)
+    }
+
+    /// Render as a project file.
+    pub fn to_toml(&self) -> Result<String, toml::ser::Error> {
+        toml::to_string_pretty(self)
     }
 
     pub fn wire_index(&self, name: &str) -> Option<usize> {
@@ -145,6 +154,13 @@ pub(crate) mod tests {
         assert!(!a.is_grounded());
         assert_eq!(a.feed.reference_ohm(), 50.0);
         assert_eq!(a.wires[0].radius_m(), 0.001);
+    }
+
+    #[test]
+    fn project_files_round_trip() {
+        let a = Antenna::from_toml(DIPOLE).unwrap();
+        let again = Antenna::from_toml(&a.to_toml().unwrap()).unwrap();
+        assert_eq!(format!("{a:?}"), format!("{again:?}"));
     }
 
     #[test]

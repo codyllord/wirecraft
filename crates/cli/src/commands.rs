@@ -77,31 +77,25 @@ fn print_result(out: &mut impl Write, a: &Antenna, c: &Convergence) -> Done {
         a.feed.reference_ohm(),
         flag(c.impedance_ok())
     )?;
-    let input = r.power.input_w;
-    let far = r
-        .far_field_fraction()
-        .ok_or("no average gain in the engine listing")?;
-    let conductors = r.power.structure_loss_w / input;
+    let losses = r.losses().ok_or("no average gain in the engine listing")?;
     writeln!(
         out,
         "  wire and loads  {:5.1}% lost{}",
-        100.0 * conductors,
+        100.0 * losses.conductors,
         flag(c.pattern_ok())
     )?;
     if a.is_grounded() {
-        // whatever was radiated but did not reach the sky went into the ground
-        let ground = (r.power.radiated_w / input - far).max(0.0);
         writeln!(
             out,
             "  ground          {:5.1}% lost{}",
-            100.0 * ground,
+            100.0 * losses.ground,
             flag(c.pattern_ok())
         )?;
     }
     writeln!(
         out,
         "  far field       {:5.1}% of input{}",
-        100.0 * far,
+        100.0 * losses.far_field,
         flag(c.pattern_ok())
     )?;
     if let Some(p) = r.peak() {
