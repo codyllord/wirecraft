@@ -78,13 +78,12 @@ fn toggles(ui: &mut Ui, rect: Rect, view: &mut View, layers: &mut Layers) {
         corner + Vec2::new(0.0, 92.0),
     );
     ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
-        let mut reframe = ui.checkbox(&mut view.close_up, "Close up").changed();
-        reframe |= ui.checkbox(&mut layers.pattern, "Pattern").changed();
+        // the old zoom and position mean nothing in the other framing
+        if ui.checkbox(&mut view.close_up, "Close up").changed() {
+            view.reframe();
+        }
+        ui.checkbox(&mut layers.pattern, "Pattern");
         ui.checkbox(&mut layers.current, "Current");
         ui.checkbox(&mut layers.large, "Large view");
-        if reframe {
-            // the old zoom and position mean nothing in the new framing
-            view.reset();
-        }
     });
 }

@@ -1,6 +1,6 @@
 # Plan (agreed 2026-11-28)
 
-A desktop app for one user (Cody). Rust, egui + wgpu. Engine: necpp's `nec2++`, run as a
+A desktop app for one user (Cody). Rust, egui. Engine: necpp's `nec2++`, run as a
 subprocess (its C API returns only impedance and gain, not currents or power budget).
 
 | crate | job |

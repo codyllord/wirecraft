@@ -1,7 +1,8 @@
 //! Painting the 3D view.
 
 use super::camera::{Camera, View};
-use super::pattern::Surface;
+use super::current;
+use super::pattern::{self, Surface};
 use super::scene::{self, Floor, Point, PERSON_M};
 use super::{Layers, Solved};
 use egui::{Align2, Color32, FontId, Painter, Rect, Shape, Stroke, Vec2, Visuals};
@@ -170,10 +171,13 @@ impl Pen<'_> {
         }
     }
 
-    fn antenna(&self, a: &Antenna) {
+    fn wires(&self, a: &Antenna) {
         for w in &a.wires {
             self.line(w.start, w.end, Stroke::new(3.0, WIRE));
         }
+    }
+
+    fn markers(&self, a: &Antenna) {
         for w in scene::wires_to_label(a) {
             // two thirds along keeps clear of a centre feed
             let at = [0, 1, 2].map(|i| w.start[i] + 0.66 * (w.end[i] - w.start[i]));
@@ -226,9 +230,13 @@ pub fn scene(
     if !view.close_up {
         points.extend(floor.corners());
         points.extend(person.map(|p| [p[0], p[1], PERSON_M]));
-        if let Some(s) = &surface {
-            points.extend(s.points());
+        // envelopes, not the solution itself, so the view holds still while solving
+        if layers.pattern {
+            points.extend(pattern::envelope(a, &floor));
         }
+    }
+    if layers.current {
+        points.extend(current::envelope(a, &floor));
     }
     let painter = painter.with_clip_rect(rect);
     let pen = Pen {
@@ -256,10 +264,12 @@ pub fn scene(
     if let Some(centres) = scene::boom(a) {
         pen.boom(&centres);
     }
-    pen.antenna(a);
+    pen.wires(a);
     if let Some((solved_antenna, r)) = solved.filter(|_| layers.current) {
         pen.currents(solved_antenna, &floor, r);
     }
+    // markers and names last, so nothing is painted across them
+    pen.markers(a);
     let ground = crate::form::ground_label(a.ground);
     let mut note = format!(
         "{ground}, grid squares {}\ndrag to turn, right-drag to move, scroll to zoom, \

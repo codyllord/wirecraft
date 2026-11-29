@@ -29,6 +29,11 @@ impl Default for View {
 }
 
 impl View {
+    /// Forget zoom and pan but keep the angle, for when what is being framed changes.
+    pub fn reframe(&mut self) {
+        (self.zoom, self.pan) = (1.0, Vec2::ZERO);
+    }
+
     /// Back to the starting angle and zoom, keeping the choice of framing.
     pub fn reset(&mut self) {
         *self = View {

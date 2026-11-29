@@ -50,7 +50,8 @@ boom is drawn for orientation only; it is not part of the simulation.
 
 **Pattern** shows the far field as a surface: distance from its centre and colour both mean gain,
 over the same 30 dB range as the polar plots; its size has no meaning in metres. **Current** draws
-the current along each wire, with the curve crossing to the other side where the phase reverses.
+the current along each wire, with the curve crossing to the other side where the phase reverses
+along that wire (phase between different wires is not shown).
 **Large view** gives the 3D view the whole middle of the window.
 
 ## The power budget

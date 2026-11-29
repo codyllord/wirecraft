@@ -54,19 +54,38 @@ fn key(theta: f64, phi: f64) -> (i64, i64) {
     ((theta * 100.0).round() as i64, (phi * 100.0).round() as i64)
 }
 
+/// Where the surface sits and how far it can reach, which does not depend on the solution:
+/// the view is framed on this, so it holds still while a new solve is pending.
+fn placement(a: &Antenna, floor: &Floor) -> (Point, f64) {
+    let radius = REACH * (floor.x.1 - floor.x.0).max(floor.y.1 - floor.y.0);
+    let ends = || a.wires.iter().flat_map(|w| [w.start, w.end]);
+    let middle = |i: usize| {
+        let low = ends().map(|p| p[i]).fold(f64::INFINITY, f64::min);
+        let high = ends().map(|p| p[i]).fold(f64::NEG_INFINITY, f64::max);
+        (low + high) / 2.0
+    };
+    let z = if a.is_grounded() { 0.0 } else { middle(2) };
+    ([middle(0), middle(1), z], radius)
+}
+
+/// The edges of the space the surface may fill.
+pub fn envelope(a: &Antenna, floor: &Floor) -> Vec<Point> {
+    let (c, r) = placement(a, floor);
+    let low = if a.is_grounded() { 0.0 } else { -r };
+    let mut corners = Vec::new();
+    for (dx, dy) in [(r, 0.0), (-r, 0.0), (0.0, r), (0.0, -r)] {
+        for dz in [low, r] {
+            corners.push([c[0] + dx, c[1] + dy, c[2] + dz]);
+        }
+    }
+    corners
+}
+
 impl Surface {
     /// Centred under the antenna on the ground, or on the antenna itself in free space.
     pub fn new(a: &Antenna, floor: &Floor, r: &FreqResult) -> Option<Self> {
         let max_dbi = r.peak()?.gain_dbi;
-        let radius = REACH * (floor.x.1 - floor.x.0).max(floor.y.1 - floor.y.0);
-        let ends = || a.wires.iter().flat_map(|w| [w.start, w.end]);
-        let middle = |i: usize| {
-            let low = ends().map(|p| p[i]).fold(f64::INFINITY, f64::min);
-            let high = ends().map(|p| p[i]).fold(f64::NEG_INFINITY, f64::max);
-            (low + high) / 2.0
-        };
-        let z0 = if a.is_grounded() { 0.0 } else { middle(2) };
-        let centre = [middle(0), middle(1), z0];
+        let (centre, radius) = placement(a, floor);
         let gains: std::collections::HashMap<_, _> = r
             .pattern
             .iter()
@@ -105,10 +124,6 @@ impl Surface {
         }
         Some(Surface { patches, max_dbi })
     }
-
-    pub fn points(&self) -> impl Iterator<Item = Point> + '_ {
-        self.patches.iter().flat_map(|p| p.corners)
-    }
 }
 
 #[cfg(test)]
@@ -134,6 +149,11 @@ mod tests {
         let r = nec::solve(&nec::default_engine(), &a, &mesh, sweep, request).unwrap();
         let surface = Surface::new(&a, &Floor::new(&a), &r[0]).unwrap();
         assert_eq!(surface.patches.len(), 18 * 72);
-        assert!(surface.points().all(|p| p[2] > -1e-6));
+        let points = || surface.patches.iter().flat_map(|p| p.corners);
+        assert!(points().all(|p| p[2] > -1e-6));
+        // and inside the space the view was framed for
+        let floor = Floor::new(&a);
+        let (centre, radius) = placement(&a, &floor);
+        assert!(points().all(|p| (0..3).all(|i| (p[i] - centre[i]).abs() <= radius + 1e-6)));
     }
 }
