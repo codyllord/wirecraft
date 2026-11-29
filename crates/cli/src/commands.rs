@@ -15,7 +15,9 @@ const MAX_GAIN_TEST_ERROR: f64 = 0.05;
 
 fn load(file: &Path) -> Result<Antenna, Box<dyn Error>> {
     let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
-    Antenna::from_toml(&text).map_err(|e| format!("{}: {e}", file.display()).into())
+    let antenna = Antenna::from_toml(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+    rf::check_station(&antenna).map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok(antenna)
 }
 
 /// Print geometry issues to stderr; fail if any is an error.
@@ -131,10 +133,10 @@ fn print_budget(out: &mut impl Write, a: &Antenna, c: &Convergence, power_w: f64
     let b = &p.budget;
     // coax loss depends on the impedance at its far end
     let shaky = a.feedline.is_some() && !p.used_measurement && !c.impedance_ok();
-    let flag = if shaky {
-        "  ** rests on an unconverged impedance **"
-    } else {
-        ""
+    let flag = match (c.pattern_ok(), shaky) {
+        (false, _) => "  ** pattern NOT CONVERGED **",
+        (true, true) => "  ** rests on an unconverged impedance **",
+        (true, false) => "",
     };
     writeln!(out, "  power budget for {power_w} W{flag}")?;
     for stage in &b.losses {
@@ -157,11 +159,22 @@ fn print_budget(out: &mut impl Write, a: &Antenna, c: &Convergence, power_w: f64
 pub fn run(out: &mut impl Write, engine: &Path, file: &Path, freqs: &[f64], power_w: f64) -> Done {
     let a = load(file)?;
     writeln!(out, "{}", a.name)?;
+    let mut budget_failed = false;
     for &freq in freqs {
         report_issues(&a, &Mesh::new(&a, freq), freq)?;
         let convergence = nec::converge(engine, &a, freq)?;
         print_result(out, &a, &convergence)?;
-        print_budget(out, &a, &convergence, power_w)?;
+        // one frequency without a budget should not cost the others their results
+        if let Err(e) = print_budget(out, &a, &convergence, power_w) {
+            if e.is::<std::io::Error>() {
+                return Err(e);
+            }
+            eprintln!("{freq} MHz: no power budget: {e}");
+            budget_failed = true;
+        }
+    }
+    if budget_failed {
+        return Err("some power budgets could not be worked out".into());
     }
     Ok(())
 }

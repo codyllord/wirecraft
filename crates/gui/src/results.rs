@@ -91,7 +91,11 @@ pub fn numbers(app: &mut App, ui: &mut Ui) {
             app.station.apply(&mut solved);
             table(ui, analysis, solved.feed.reference_ohm());
             ui.separator();
-            budget_view::show(ui, &solved, analysis, app.station.power_w);
+            if outcome.serial == app.wanted {
+                budget_view::show(ui, &solved, analysis, app.station.power_w);
+            } else {
+                ui.weak("Power budget follows when the new solve is done.");
+            }
         }
         Err(e) => {
             ui.colored_label(BAD, e);
@@ -208,7 +212,10 @@ pub fn plots(app: &mut App, ui: &mut Ui) {
                 ui.colored_label(CARE, "SWR curve: impedance not converged.");
             }
             let mut described = solved.clone();
-            app.station.apply(&mut described);
+            // a new station must not be laid over the previous antenna's sweep
+            if outcome.serial == app.wanted {
+                app.station.apply(&mut described);
+            }
             swr_plot(ui, sweep, &described, &outcome.job);
         }
         Err(e) => {

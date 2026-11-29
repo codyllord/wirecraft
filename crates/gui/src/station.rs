@@ -14,6 +14,8 @@ pub struct Station {
     transformer_loss_db: Option<f64>,
     use_measured: bool,
     measured: Measured,
+    /// A reading has been entered or loaded, so its frequency is a fact to keep.
+    has_reading: bool,
 }
 
 impl Default for Station {
@@ -31,6 +33,7 @@ impl Default for Station {
                 freq_mhz: 14.1,
                 at: MeasuredAt::Radio,
             },
+            has_reading: false,
         }
     }
 }
@@ -40,6 +43,8 @@ impl Station {
         self.ratio = a.feed.impedance_ratio;
         self.transformer_loss_db = a.feed.transformer_loss_db;
         self.use_measured = false;
+        // a reading belongs to the antenna it was taken on
+        self.has_reading = false;
     }
 
     /// Take everything a project file says; the transmitter power is not part of one.
@@ -51,6 +56,7 @@ impl Station {
         }
         if let Some(m) = a.measured {
             (self.use_measured, self.measured) = (true, m);
+            self.has_reading = true;
         }
     }
 
@@ -96,16 +102,24 @@ impl Station {
             0.1..=100.0,
             " : 1",
         );
-        if (self.ratio - 1.0).abs() < 1e-9 {
-            return;
-        }
-        let mut loss = self
-            .transformer_loss_db
-            .unwrap_or(model::GUESSED_TRANSFORMER_LOSS_DB);
-        if number(ui, "Transformer loss", &mut loss, 0.05, 0.0..=10.0, " dB") {
+        let has_transformer = (self.ratio - 1.0).abs() > 1e-9;
+        let guess = if has_transformer {
+            model::GUESSED_TRANSFORMER_LOSS_DB
+        } else {
+            0.0
+        };
+        let mut loss = self.transformer_loss_db.unwrap_or(guess);
+        if number(
+            ui,
+            "Transformer/balun loss",
+            &mut loss,
+            0.05,
+            0.0..=10.0,
+            " dB",
+        ) {
             self.transformer_loss_db = Some(loss);
         }
-        if self.transformer_loss_db.is_none() {
+        if has_transformer && self.transformer_loss_db.is_none() {
             ui.weak("a guess until you set it");
         }
     }
@@ -114,8 +128,9 @@ impl Station {
         let toggled = ui
             .checkbox(&mut self.use_measured, "Use a measured impedance")
             .changed();
-        if toggled && self.use_measured {
+        if toggled && self.use_measured && !self.has_reading {
             self.measured.freq_mhz = freq_mhz;
+            self.has_reading = true;
         }
         if !self.use_measured {
             return;
@@ -158,7 +173,10 @@ fn number(
 ) -> bool {
     ui.horizontal(|ui| {
         ui.label(label);
-        let drag = DragValue::new(value).speed(speed).range(range);
+        let drag = DragValue::new(value)
+            .speed(speed)
+            .range(range)
+            .clamp_existing_to_range(false);
         ui.add(drag.suffix(suffix).max_decimals(3)).changed()
     })
     .inner

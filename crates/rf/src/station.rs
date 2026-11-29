@@ -28,6 +28,26 @@ fn coax_of(a: &Antenna) -> Result<Option<(&'static Cable, f64)>, String> {
         .transpose()
 }
 
+/// Problems with the station description that can be found without solving anything.
+pub fn check_station(a: &Antenna) -> Result<(), String> {
+    let not_negative = |v: f64| v.is_finite() && v >= 0.0;
+    coax_of(a)?;
+    if a.feedline
+        .as_ref()
+        .is_some_and(|f| !not_negative(f.length_m))
+    {
+        return Err("coax length cannot be negative".into());
+    }
+    if !not_negative(a.feed.effective_transformer_loss_db()) {
+        return Err("transformer loss cannot be negative".into());
+    }
+    let bad_reading = |m: model::Measured| !(m.r_ohm > 0.0 && m.x_ohm.is_finite());
+    if a.measured.is_some_and(bad_reading) {
+        return Err("a measured resistance must be positive".into());
+    }
+    Ok(())
+}
+
 /// `simulated` is the solver's impedance at the antenna feed, `shares` its loss split.
 pub fn predict(
     a: &Antenna,
@@ -62,11 +82,18 @@ pub fn predict(
         coax,
         measured,
         shares,
+        grounded: a.is_grounded(),
     })?;
     if a.feed.has_transformer() && a.feed.transformer_loss_db.is_none() {
         notes.push(format!(
             "transformer loss of {} dB is a guess",
             model::GUESSED_TRANSFORMER_LOSS_DB
+        ));
+    }
+    if coax.is_some() && (a.feed.z0_ohm - 50.0).abs() > 1e-9 {
+        notes.push(format!(
+            "coax figures assume 50 ohm cable, not the file's z0 of {} ohm",
+            a.feed.z0_ohm
         ));
     }
     if coax.is_some_and(|(c, _)| c.name == "LMR-400") && freq_mhz < 50.0 {
@@ -152,6 +179,9 @@ mod tests {
 
     #[test]
     fn unknown_coax_is_an_error() {
+        let negative = efhw("[feedline]\ncable = \"RG-8X\"\nlength_m = -1.0");
+        assert!(check_station(&negative).is_err());
+        assert!(check_station(&efhw("")).is_ok());
         let a = efhw("[feedline]\ncable = \"wet string\"\nlength_m = 10.0");
         assert!(predict(&a, 14.1, Complex64::new(50.0, 0.0), SHARES, 100.0).is_err());
         assert!(swr_at_radio(&a, 14.1, Complex64::new(50.0, 0.0)).is_none());

@@ -25,6 +25,24 @@ pub struct Shares {
     pub far_field: f64,
 }
 
+impl Shares {
+    /// Make the parts add to exactly one. Pattern integration is good to a fraction of a
+    /// percent, and without ground nothing can be lost to it.
+    fn balanced(self, grounded: bool) -> Shares {
+        let rest = (1.0 - self.conductors).max(0.0);
+        let far_field = if grounded {
+            self.far_field.min(rest)
+        } else {
+            rest
+        };
+        Shares {
+            conductors: self.conductors,
+            ground: rest - far_field,
+            far_field,
+        }
+    }
+}
+
 pub struct Inputs {
     pub power_w: f64,
     pub freq_mhz: f64,
@@ -37,6 +55,8 @@ pub struct Inputs {
     /// Takes the place of the simulated impedance when given.
     pub measured: Option<(Complex64, End)>,
     pub shares: Shares,
+    /// False in free space.
+    pub grounded: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -79,11 +99,15 @@ fn coax_load(inputs: &Inputs, line: Option<Line>) -> Result<Complex64, String> {
         Some((z, End::Radio)) => line.map_or(z, |l| l.load_from_input(z)),
     };
     if !(load.re > 0.0 && load.is_finite()) {
-        return Err(
-            "the measured impedance cannot come through this much coax: check the \
-                    reading, cable type and length"
-                .into(),
-        );
+        let why = match inputs.measured {
+            None => "the simulated impedance is unusable",
+            Some((_, End::Antenna)) => "the measured resistance must be positive",
+            Some((_, End::Radio)) => {
+                "the measured impedance cannot come through this much coax: check the \
+                 reading, cable type and length"
+            }
+        };
+        return Err(why.into());
     }
     Ok(load)
 }
@@ -109,7 +133,7 @@ pub fn budget(inputs: &Inputs) -> Result<Budget, String> {
     let through = 10f64.powf(-inputs.transformer_loss_db / 10.0);
     take("Transformer", left * (1.0 - through), &mut left);
     let into_antenna = left;
-    let shares = inputs.shares;
+    let shares = inputs.shares.balanced(inputs.grounded);
     take(
         "Wire and loads",
         into_antenna * shares.conductors,
@@ -148,6 +172,7 @@ mod tests {
                 ground: 0.54,
                 far_field: 0.42,
             },
+            grounded: true,
         }
     }
 
@@ -158,6 +183,26 @@ mod tests {
         assert!((lost + b.far_field_w - 100.0).abs() < 1e-9);
         assert!((b.swr_at_antenna - 1.0).abs() < 1e-9);
         assert!(b.losses[0].watts > 0.0 && b.losses[1].watts > 0.0);
+    }
+
+    #[test]
+    fn integration_error_cannot_create_power_or_ground_loss() {
+        let mut i = inputs();
+        i.shares = Shares {
+            conductors: 0.02,
+            ground: 0.0,
+            far_field: 0.9803,
+        };
+        for grounded in [true, false] {
+            i.grounded = grounded;
+            let b = budget(&i).unwrap();
+            let total: f64 = b.losses.iter().map(|s| s.watts).sum::<f64>() + b.far_field_w;
+            assert!((total - 100.0).abs() < 1e-9, "{total}");
+            assert!(b.losses.iter().all(|s| s.watts >= 0.0));
+        }
+        i.shares.far_field = 0.975;
+        i.grounded = false;
+        assert_eq!(budget(&i).unwrap().losses[3].watts, 0.0);
     }
 
     #[test]

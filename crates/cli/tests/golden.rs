@@ -92,6 +92,8 @@ fn exit_codes() {
         "sweep", dipole, "--start", "15", "--stop", "14", "--step", "0.1",
     ];
     assert_eq!(exit_code(&backwards), Some(2));
+    let no_power = ["run", dipole, "--freq", "14", "--power", "0"];
+    assert_eq!(exit_code(&no_power), Some(2));
     let engine = "--engine=/no/such/engine";
     assert_eq!(exit_code(&["run", dipole, "--freq", "14", engine]), Some(1));
 }

@@ -32,7 +32,7 @@ enum Command {
         #[arg(long = "freq", required = true, value_name = "MHZ")]
         freqs: Vec<f64>,
         /// Transmitter power for the budget
-        #[arg(long, value_name = "WATTS", default_value_t = 100.0)]
+        #[arg(long, value_name = "WATTS", default_value_t = 100.0, value_parser = watts)]
         power: f64,
     },
     /// Impedance and SWR across a frequency range
@@ -53,6 +53,13 @@ enum Command {
         #[arg(long, value_name = "MHZ")]
         freq: f64,
     },
+}
+
+fn watts(text: &str) -> Result<f64, String> {
+    match text.parse::<f64>() {
+        Ok(w) if w.is_finite() && w > 0.0 => Ok(w),
+        _ => Err("power must be a positive number of watts".into()),
+    }
 }
 
 fn main() -> ExitCode {

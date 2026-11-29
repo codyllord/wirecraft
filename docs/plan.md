@@ -11,7 +11,9 @@ subprocess (its C API returns only impedance and gain, not currents or power bud
 | `gui` | editor, 3D view, plots |
 | `cli` | headless runs |
 
-Crates are split out when they are needed; Phase 3 is split: 3a (done) is coax, transformer, budget and measured impedance; 3b is
+Crates are split out when they are needed.
+
+Phase 3 is split: 3a (done) is coax, transformer, budget and measured impedance; 3b is
 matching networks, coil editing and a Smith chart. The GUI uses egui's painter; wgpu waits for phase 4.
 
 Efficiency is a loss budget: tuner/match, feedline (with SWR), balun/unun, coil and trap Q,
