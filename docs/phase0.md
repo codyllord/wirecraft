@@ -1,6 +1,6 @@
 # Phase 0 findings (2026-11-28)
 
-Reproduce with `cargo run --release --example phase0`. Engine: necpp v2.3.5; cross-check:
+The spike program is in history (commit 99cb998, `examples/phase0`). Engine: necpp v2.3.5; cross-check:
 Ubuntu nec2c 1.3.1. On the spike's cases they agree within about 0.5%.
 
 ## Against theory: 20 m dipole, free space, lossless, 1 mm radius
@@ -43,8 +43,8 @@ counterpoise, average ground (er 13, 5 mS/m), ideal 49:1. No house, gutter or co
   NEC-2 guidance. It is a warning only.
 - Over a range, list both endpoints in `RP` (0..360, not 0..350) or the average gain is wrong.
 
-## For phase 1
+## What phase 1 did about it
 
-- A source model for end-fed wires that converges, or a clear "impedance unreliable" flag.
-- An automatic convergence check (re-run with finer segments and compare).
-- Geometry validation of our own, so it does not depend on which engine is used.
+- End-fed impedance is still not convergent; `antenna run` flags it instead. A better source
+  model remains open.
+- Convergence check, average gain test and our own geometry validation are in.

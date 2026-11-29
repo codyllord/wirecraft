@@ -1,44 +1,8 @@
-//! Model types and the NEC-2 input deck writer.
+//! The NEC-2 input deck writer.
 
 use crate::Error;
+use model::{check, Antenna, Ground, Mesh, Severity};
 use std::fmt::Write;
-
-/// A straight wire. `tag` must be unique and non-zero.
-#[derive(Clone, Debug)]
-pub struct Wire {
-    pub tag: u32,
-    pub segments: u32,
-    pub start_m: [f64; 3],
-    pub end_m: [f64; 3],
-    pub radius_m: f64,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub enum Ground {
-    Free,
-    Perfect,
-    /// Sommerfeld-Norton. NEC-2 is unreliable for wires within a few hundredths of a wavelength.
-    Real {
-        permittivity: f64,
-        conductivity_s_m: f64,
-    },
-}
-
-/// Voltage source on one segment (1-based) of a tagged wire.
-#[derive(Clone, Copy, Debug)]
-pub struct Feed {
-    pub tag: u32,
-    pub segment: u32,
-}
-
-#[derive(Clone, Debug)]
-pub struct Model {
-    pub wires: Vec<Wire>,
-    pub feed: Feed,
-    pub ground: Ground,
-    /// Conductivity of every wire; `None` means lossless.
-    pub wire_conductivity_s_m: Option<f64>,
-}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Sweep {
@@ -55,6 +19,10 @@ impl Sweep {
             count: 1,
         }
     }
+
+    pub fn stop_mhz(self) -> f64 {
+        self.start_mhz + self.step_mhz * f64::from(self.count.saturating_sub(1))
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -66,64 +34,74 @@ pub enum Request {
     Pattern { step_deg: u32 },
 }
 
-fn validate(model: &Model, sweep: Sweep, request: Request) -> Result<(), Error> {
-    let fail = |m: String| Err(Error::Model(m));
-    let grounded = !matches!(model.ground, Ground::Free);
-    if model.wires.is_empty() {
-        return fail("no wires".into());
-    }
-    for (i, w) in model.wires.iter().enumerate() {
-        if w.tag == 0 || model.wires[..i].iter().any(|o| o.tag == w.tag) {
-            return fail(format!("wire tag {} is zero or repeated", w.tag));
-        }
-        if w.segments == 0 || w.radius_m <= 0.0 || w.start_m == w.end_m {
-            return fail(format!(
-                "wire {}: needs segments, radius and a length",
-                w.tag
-            ));
-        }
-        let (z1, z2) = (w.start_m[2], w.end_m[2]);
-        if grounded && (z1 < 0.0 || z2 < 0.0 || (z1 == 0.0 && z2 == 0.0)) {
-            return fail(format!("wire {}: below or lying on the ground", w.tag));
-        }
-    }
-    let fed = model.wires.iter().find(|w| w.tag == model.feed.tag);
-    if !fed.is_some_and(|w| (1..=w.segments).contains(&model.feed.segment)) {
-        return fail("feed is not on a wire segment".into());
-    }
-    if sweep.count == 0 || sweep.start_mhz <= 0.0 {
-        return fail("sweep needs a positive frequency and count".into());
+/// Refuse anything the geometry rules call an error at either end of the sweep.
+fn validate(a: &Antenna, mesh: &Mesh, sweep: Sweep, request: Request) -> Result<(), Error> {
+    if sweep.count == 0 {
+        return Err(Error::Model("sweep has no frequencies".into()));
     }
     if let Request::Pattern { step_deg } = request {
         if step_deg == 0 || 90 % step_deg != 0 {
-            return fail(format!("pattern step {step_deg} does not divide 90"));
+            return Err(Error::Model(format!(
+                "pattern step {step_deg} does not divide 90"
+            )));
+        }
+    }
+    for freq in [sweep.start_mhz, sweep.stop_mhz()] {
+        let bad = check(a, mesh, freq)
+            .into_iter()
+            .find(|i| i.severity == Severity::Error);
+        if let Some(issue) = bad {
+            return Err(Error::Model(issue.message));
         }
     }
     Ok(())
 }
 
-/// Render a model as a NEC-2 deck.
-pub fn deck(model: &Model, sweep: Sweep, request: Request) -> Result<String, Error> {
-    validate(model, sweep, request)?;
-    let mut d = String::from("CM antenna-studio\nCE\n");
-    // writeln! into a String cannot fail
-    for w in &model.wires {
-        let [x1, y1, z1] = w.start_m;
-        let [x2, y2, z2] = w.end_m;
+// writeln! into a String cannot fail, hence the ignored results below
+
+fn geometry_cards(d: &mut String, a: &Antenna, mesh: &Mesh) {
+    for (i, (w, segments)) in a.wires.iter().zip(&mesh.segments).enumerate() {
+        let [x1, y1, z1] = w.start;
+        let [x2, y2, z2] = w.end;
         let _ = writeln!(
             d,
-            "GW {} {} {x1:.6} {y1:.6} {z1:.6} {x2:.6} {y2:.6} {z2:.6} {:.6}",
-            w.tag, w.segments, w.radius_m
+            "GW {} {segments} {x1:.6} {y1:.6} {z1:.6} {x2:.6} {y2:.6} {z2:.6} {:.6}",
+            i + 1,
+            w.radius_m()
         );
     }
-    let grounded = !matches!(model.ground, Ground::Free);
-    let _ = writeln!(d, "GE {}", u8::from(grounded));
-    if let Some(sigma) = model.wire_conductivity_s_m {
+    let _ = writeln!(d, "GE {}", u8::from(a.is_grounded()));
+}
+
+fn load_cards(d: &mut String, a: &Antenna, mesh: &Mesh) {
+    if let Some(sigma) = a.wire_conductivity_s_m {
         let _ = writeln!(d, "LD 5 0 0 0 {sigma:e}");
     }
-    match model.ground {
-        Ground::Free => {}
-        Ground::Perfect => d.push_str("GN 1\n"),
+    for load in &a.loads {
+        // validated: the wire exists
+        if let Some(i) = a.wire_index(&load.wire) {
+            let segment = mesh.segment_at(i, load.at);
+            let _ = writeln!(
+                d,
+                "LD 0 {} {segment} {segment} {:.6e} {:.6e} {:.6e}",
+                i + 1,
+                load.r_ohm,
+                load.l_uh * 1e-6,
+                load.c_pf * 1e-12
+            );
+        }
+    }
+}
+
+/// Render an antenna, cut as `mesh`, as a NEC-2 deck. Wire tags are wire order from 1.
+pub fn deck(a: &Antenna, mesh: &Mesh, sweep: Sweep, request: Request) -> Result<String, Error> {
+    validate(a, mesh, sweep, request)?;
+    let mut d = String::from("CM antenna-studio\nCE\n");
+    geometry_cards(&mut d, a, mesh);
+    load_cards(&mut d, a, mesh);
+    match a.ground {
+        Ground::Free {} => {}
+        Ground::Perfect {} => d.push_str("GN 1\n"),
         Ground::Real {
             permittivity,
             conductivity_s_m,
@@ -131,7 +109,11 @@ pub fn deck(model: &Model, sweep: Sweep, request: Request) -> Result<String, Err
             let _ = writeln!(d, "GN 2 0 0 0 {permittivity} {conductivity_s_m}");
         }
     }
-    let _ = writeln!(d, "EX 0 {} {} 0 1 0", model.feed.tag, model.feed.segment);
+    let fed = a
+        .wire_index(&a.feed.wire)
+        .ok_or_else(|| Error::Model("feed is on an unknown wire".into()))?;
+    let segment = mesh.segment_at(fed, a.feed.at);
+    let _ = writeln!(d, "EX 0 {} {segment} 0 1 0", fed + 1);
     let _ = writeln!(
         d,
         "FR 0 {} 0 0 {:.6} {:.6}",
@@ -140,7 +122,7 @@ pub fn deck(model: &Model, sweep: Sweep, request: Request) -> Result<String, Err
     match request {
         Request::Impedance => d.push_str("XQ\n"),
         Request::Pattern { step_deg } => {
-            let theta_max = if grounded { 90 } else { 180 };
+            let theta_max = if a.is_grounded() { 90 } else { 180 };
             // both ends of each range are listed, or the engine's average gain comes out wrong
             let _ = writeln!(
                 d,
@@ -158,44 +140,62 @@ pub fn deck(model: &Model, sweep: Sweep, request: Request) -> Result<String, Err
 mod tests {
     use super::*;
 
-    fn dipole(ground: Ground) -> Model {
-        Model {
-            wires: vec![Wire {
-                tag: 1,
-                segments: 21,
-                start_m: [0.0, -5.0, 10.0],
-                end_m: [0.0, 5.0, 10.0],
-                radius_m: 0.001,
-            }],
-            feed: Feed {
-                tag: 1,
-                segment: 11,
-            },
-            ground,
-            wire_conductivity_s_m: None,
-        }
+    const LOADED: &str = r#"
+        name = "loaded"
+        wire_conductivity_s_m = 5.8e7
+        [ground]
+        type = "perfect"
+        [[wire]]
+        name = "flat"
+        start = [0.0, -5.0, 10.0]
+        end = [0.0, 5.0, 10.0]
+        diameter_mm = 2.0
+        [feed]
+        wire = "flat"
+        at = 0.5
+        [[load]]
+        wire = "flat"
+        at = 0.25
+        r_ohm = 3.0
+        l_uh = 2.5
+    "#;
+
+    #[test]
+    fn golden_deck() {
+        let a = Antenna::from_toml(LOADED).unwrap();
+        let mesh = Mesh { segments: vec![21] };
+        let got = deck(
+            &a,
+            &mesh,
+            Sweep::single(14.2),
+            Request::Pattern { step_deg: 5 },
+        )
+        .unwrap();
+        let want = "CM antenna-studio\nCE\n\
+            GW 1 21 0.000000 -5.000000 10.000000 0.000000 5.000000 10.000000 0.001000\n\
+            GE 1\n\
+            LD 5 0 0 0 5.8e7\n\
+            LD 0 1 6 6 3.000000e0 2.500000e-6 0.000000e0\n\
+            GN 1\n\
+            EX 0 1 11 0 1 0\n\
+            FR 0 1 0 0 14.200000 0.000000\n\
+            RP 0 19 73 1001 0 0 5 5\n\
+            EN\n";
+        assert_eq!(got, want);
     }
 
     #[test]
-    fn pattern_covers_hemisphere_over_ground_and_sphere_without() {
-        let req = Request::Pattern { step_deg: 5 };
-        let free = deck(&dipole(Ground::Free), Sweep::single(14.2), req).unwrap();
-        let over = deck(&dipole(Ground::Perfect), Sweep::single(14.2), req).unwrap();
-        assert!(free.contains("GE 0\n") && free.contains("RP 0 37 73 1001"));
-        assert!(over.contains("GE 1\n") && over.contains("GN 1\n"));
-        assert!(over.contains("RP 0 19 73 1001"));
-    }
-
-    #[test]
-    fn rejects_bad_models() {
-        let sweep = Sweep::single(14.2);
-        let mut bad_feed = dipole(Ground::Free);
-        bad_feed.feed.segment = 22;
-        assert!(deck(&bad_feed, sweep, Request::Impedance).is_err());
-        let mut buried = dipole(Ground::Perfect);
-        buried.wires[0].start_m[2] = -1.0;
-        assert!(deck(&buried, sweep, Request::Impedance).is_err());
+    fn rejects_errors_and_bad_requests() {
+        let a = Antenna::from_toml(LOADED).unwrap();
+        let mesh = Mesh::new(&a, 14.2);
         let step = Request::Pattern { step_deg: 7 };
-        assert!(deck(&dipole(Ground::Free), sweep, step).is_err());
+        assert!(deck(&a, &mesh, Sweep::single(14.2), step).is_err());
+        // a mesh good at 14 MHz is far too coarse at the top of a sweep to 140 MHz
+        let wide = Sweep {
+            start_mhz: 14.0,
+            step_mhz: 126.0,
+            count: 2,
+        };
+        assert!(deck(&a, &mesh, wide, Request::Impedance).is_err());
     }
 }

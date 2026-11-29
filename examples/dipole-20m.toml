@@ -1,0 +1,18 @@
+# Resonant 20 m dipole at 10 m over average ground.
+name = "20 m dipole"
+wire_conductivity_s_m = 5.8e7   # copper
+
+[ground]
+type = "real"
+permittivity = 13.0
+conductivity_s_m = 0.005
+
+[[wire]]
+name = "flat"
+start = [0.0, -5.15, 10.0]
+end = [0.0, 5.15, 10.0]
+diameter_mm = 2.0
+
+[feed]
+wire = "flat"
+at = 0.5

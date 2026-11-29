@@ -1,0 +1,90 @@
+//! antenna: headless front end. Reads a TOML project file, prints to stdout, errors to stderr.
+//! Exit 0 ok, 1 failed (including a model with errors), 2 bad usage.
+
+mod commands;
+
+use clap::error::ErrorKind;
+use clap::{CommandFactory, Parser, Subcommand};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+#[derive(Parser)]
+#[command(name = "antenna", about = "Analyse a wire antenna with NEC-2")]
+struct Cli {
+    /// NEC-2 engine to run [default: $ANTENNA_NEC_ENGINE or the pinned necpp]
+    #[arg(long, global = true)]
+    engine: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Validate the geometry and run the average gain test
+    Check {
+        file: PathBuf,
+        #[arg(long = "freq", required = true, value_name = "MHZ")]
+        freqs: Vec<f64>,
+    },
+    /// Impedance, SWR, efficiency and pattern peak, with a convergence check
+    Run {
+        file: PathBuf,
+        #[arg(long = "freq", required = true, value_name = "MHZ")]
+        freqs: Vec<f64>,
+    },
+    /// Impedance and SWR across a frequency range
+    Sweep {
+        file: PathBuf,
+        #[arg(long, value_name = "MHZ")]
+        start: f64,
+        #[arg(long, value_name = "MHZ")]
+        stop: f64,
+        #[arg(long, value_name = "MHZ")]
+        step: f64,
+        #[arg(long)]
+        csv: bool,
+    },
+    /// Print the NEC deck for use in other tools
+    Deck {
+        file: PathBuf,
+        #[arg(long, value_name = "MHZ")]
+        freq: f64,
+    },
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let engine = cli.engine.unwrap_or_else(nec::default_engine);
+    let out = &mut std::io::stdout().lock();
+    let done = match cli.command {
+        Command::Check { file, freqs } => commands::check(out, &engine, &file, &freqs),
+        Command::Run { file, freqs } => commands::run(out, &engine, &file, &freqs),
+        Command::Sweep {
+            file,
+            start,
+            stop,
+            step,
+            csv,
+        } => {
+            // a bad range is a usage error (exit 2), like any other bad argument
+            let sweep = commands::sweep_of((start, stop, step))
+                .unwrap_or_else(|why| Cli::command().error(ErrorKind::ValueValidation, why).exit());
+            commands::sweep(out, &engine, &file, sweep, csv)
+        }
+        Command::Deck { file, freq } => commands::deck(out, &file, freq),
+    };
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
+        // the reader went away (e.g. `| head`): not a failure
+        Err(e) if is_broken_pipe(e.as_ref()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("antenna: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn is_broken_pipe(e: &(dyn std::error::Error + 'static)) -> bool {
+    e.downcast_ref::<std::io::Error>()
+        .is_some_and(|io| io.kind() == std::io::ErrorKind::BrokenPipe)
+}

@@ -1,0 +1,102 @@
+//! Runs that answer "what does it do" and "can that answer be trusted".
+
+use crate::run::run_points;
+use crate::{deck, Error, FreqResult, Request, Sweep};
+use model::{Antenna, Ground, Mesh};
+use std::path::Path;
+
+/// Far-field sampling used for pattern runs.
+const STEP_DEG: u32 = 5;
+/// Changes beyond these, when the mesh is made twice as fine, mean "not converged".
+const MAX_IMPEDANCE_CHANGE: f64 = 0.05;
+const MAX_GAIN_CHANGE_DB: f64 = 0.2;
+const MAX_EFFICIENCY_CHANGE: f64 = 0.02;
+
+/// Deck, run and parse in one step.
+pub fn solve(
+    engine: &Path,
+    a: &Antenna,
+    mesh: &Mesh,
+    sweep: Sweep,
+    request: Request,
+) -> Result<Vec<FreqResult>, Error> {
+    let results = run_points(engine, &deck(a, mesh, sweep, request)?, sweep.count)?;
+    // an engine that dies part way leaves a listing that parses, just shorter
+    if results.len() != sweep.count as usize {
+        return Err(Error::Engine(format!(
+            "{} of {} frequencies came back",
+            results.len(),
+            sweep.count
+        )));
+    }
+    Ok(results)
+}
+
+fn pattern_at(engine: &Path, a: &Antenna, mesh: &Mesh, freq_mhz: f64) -> Result<FreqResult, Error> {
+    let request = Request::Pattern { step_deg: STEP_DEG };
+    let mut results = solve(engine, a, mesh, Sweep::single(freq_mhz), request)?;
+    // parse() never returns an empty list
+    Ok(results.remove(0))
+}
+
+/// The same antenna solved on the normal mesh and on a finer one.
+#[derive(Debug)]
+pub struct Convergence {
+    pub coarse: FreqResult,
+    /// The better estimate of the two.
+    pub fine: FreqResult,
+}
+
+impl Convergence {
+    /// |change in feed impedance| relative to its size.
+    pub fn impedance_change(&self) -> f64 {
+        let (a, b) = (self.coarse.feed, self.fine.feed);
+        (b.r_ohm - a.r_ohm).hypot(b.x_ohm - a.x_ohm) / b.r_ohm.hypot(b.x_ohm)
+    }
+
+    pub fn gain_change_db(&self) -> f64 {
+        let gain = |r: &FreqResult| r.peak().map_or(f64::NAN, |p| p.gain_dbi);
+        (gain(&self.fine) - gain(&self.coarse)).abs()
+    }
+
+    pub fn efficiency_change(&self) -> f64 {
+        let eff = |r: &FreqResult| r.far_field_fraction().unwrap_or(f64::NAN);
+        (eff(&self.fine) - eff(&self.coarse)).abs()
+    }
+
+    // a NaN change compares false, so a missing pattern counts as not converged
+    pub fn impedance_ok(&self) -> bool {
+        self.impedance_change() <= MAX_IMPEDANCE_CHANGE
+    }
+
+    pub fn pattern_ok(&self) -> bool {
+        self.gain_change_db() <= MAX_GAIN_CHANGE_DB
+            && self.efficiency_change() <= MAX_EFFICIENCY_CHANGE
+    }
+}
+
+pub fn converge(engine: &Path, a: &Antenna, freq_mhz: f64) -> Result<Convergence, Error> {
+    let mesh = Mesh::new(a, freq_mhz);
+    Ok(Convergence {
+        coarse: pattern_at(engine, a, &mesh, freq_mhz)?,
+        fine: pattern_at(engine, a, &mesh.refined(), freq_mhz).map_err(|e| match e {
+            Error::Model(m) => Error::Model(format!("cannot check convergence, finer mesh: {m}")),
+            other => other,
+        })?,
+    })
+}
+
+/// NEC's average gain test: with every loss removed, all input power must reach the far field.
+/// Returns that fraction; far from 1.0 means the geometry or mesh is upsetting the solver.
+pub fn average_gain_test(engine: &Path, a: &Antenna, freq_mhz: f64) -> Result<f64, Error> {
+    let mut lossless = a.clone();
+    lossless.wire_conductivity_s_m = None;
+    lossless.loads.iter_mut().for_each(|l| l.r_ohm = 0.0);
+    if lossless.is_grounded() {
+        lossless.ground = Ground::Perfect {};
+    }
+    let mesh = Mesh::new(&lossless, freq_mhz);
+    pattern_at(engine, &lossless, &mesh, freq_mhz)?
+        .far_field_fraction()
+        .ok_or_else(|| Error::Parse("no average gain in listing".into()))
+}
