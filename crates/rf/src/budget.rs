@@ -1,10 +1,10 @@
 //! Where each watt from the transmitter ends up.
 //!
-//! The transmitter is taken to deliver the full power into the coax (a tuner, or a rig that
-//! does not fold back), so mismatch only costs what it adds to line loss. Tuner loss is not
-//! modelled yet. The transformer is an ideal ratio plus a fixed loss.
+//! The transmitter is taken to deliver its full power (into a tuner, or as a rig that does not
+//! fold back), so mismatch only costs what it adds to line and tuner loss. The tuner sits at
+//! the radio end of the coax. The transformer is an ideal ratio plus a fixed loss.
 
-use crate::{swr, Cable, Line};
+use crate::{design, swr, Cable, Line, Network, Tuner};
 use num_complex::Complex64;
 
 const COAX_OHM: f64 = 50.0;
@@ -57,6 +57,8 @@ pub struct Inputs {
     pub shares: Shares,
     /// False in free space.
     pub grounded: bool,
+    /// A matching network between transmitter and coax.
+    pub tuner: Option<Tuner>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -76,6 +78,8 @@ pub struct Budget {
     pub at_radio: Complex64,
     pub swr_at_radio: f64,
     pub coax_matched_loss_db: f64,
+    /// The tuner's settings, if there is one.
+    pub network: Option<Network>,
 }
 
 fn line_for(inputs: &Inputs) -> Option<Line> {
@@ -128,6 +132,12 @@ pub fn budget(inputs: &Inputs) -> Result<Budget, String> {
         losses.push(Stage { name, watts });
         *left -= watts;
     };
+    let network = inputs
+        .tuner
+        .map(|t| design(at_radio, inputs.freq_mhz, t))
+        .transpose()?;
+    let tuned = network.as_ref().map_or(1.0, |n| n.efficiency);
+    take("Tuner", left * (1.0 - tuned), &mut left);
     let reaching_load = line.map_or(1.0, |l| l.delivered_fraction(load));
     take("Coax", left * (1.0 - reaching_load), &mut left);
     let through = 10f64.powf(-inputs.transformer_loss_db / 10.0);
@@ -143,6 +153,7 @@ pub fn budget(inputs: &Inputs) -> Result<Budget, String> {
     Ok(Budget {
         losses,
         far_field_w: into_antenna * shares.far_field,
+        network,
         load,
         swr_at_antenna: swr(load, COAX_OHM),
         at_radio,
@@ -173,6 +184,7 @@ mod tests {
                 far_field: 0.42,
             },
             grounded: true,
+            tuner: None,
         }
     }
 
@@ -182,7 +194,7 @@ mod tests {
         let lost: f64 = b.losses.iter().map(|s| s.watts).sum();
         assert!((lost + b.far_field_w - 100.0).abs() < 1e-9);
         assert!((b.swr_at_antenna - 1.0).abs() < 1e-9);
-        assert!(b.losses[0].watts > 0.0 && b.losses[1].watts > 0.0);
+        assert!(b.losses[1].watts > 0.0 && b.losses[2].watts > 0.0);
     }
 
     #[test]
@@ -202,7 +214,7 @@ mod tests {
         }
         i.shares.far_field = 0.975;
         i.grounded = false;
-        assert_eq!(budget(&i).unwrap().losses[3].watts, 0.0);
+        assert_eq!(budget(&i).unwrap().losses[4].watts, 0.0);
     }
 
     #[test]
@@ -211,7 +223,7 @@ mod tests {
         i.coax = None;
         i.transformer_loss_db = 0.0;
         let b = budget(&i).unwrap();
-        assert_eq!((b.losses[0].watts, b.losses[1].watts), (0.0, 0.0));
+        assert!(b.losses[..3].iter().all(|s| s.watts == 0.0));
         assert!((b.far_field_w - 42.0).abs() < 1e-9);
     }
 
@@ -224,6 +236,26 @@ mod tests {
         let far = budget(&i).unwrap();
         assert!((near.far_field_w - far.far_field_w).abs() < 1e-6);
         assert!(near.swr_at_radio < near.swr_at_antenna, "loss flatters SWR");
+    }
+
+    #[test]
+    fn a_tuner_takes_its_cut_first_and_matches_the_radio() {
+        let mut i = inputs();
+        i.measured = Some((Complex64::new(200.0, 80.0), End::Antenna));
+        let without = budget(&i).unwrap();
+        i.tuner = Some(Tuner {
+            topology: crate::Topology::L,
+            inductor_q: 100.0,
+            capacitor_q: 1000.0,
+            network_q: 5.0,
+        });
+        let with = budget(&i).unwrap();
+        let network = with.network.as_ref().unwrap();
+        assert!(swr(network.input, 50.0) < 1.1);
+        assert!(with.losses[0].name == "Tuner" && with.losses[0].watts > 0.0);
+        assert!(with.far_field_w < without.far_field_w);
+        let total: f64 = with.losses.iter().map(|s| s.watts).sum::<f64>() + with.far_field_w;
+        assert!((total - 100.0).abs() < 1e-9);
     }
 
     #[test]

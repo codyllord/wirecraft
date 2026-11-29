@@ -73,7 +73,7 @@ fn geometry_cards(d: &mut String, a: &Antenna, mesh: &Mesh) {
     let _ = writeln!(d, "GE {}", u8::from(a.is_grounded()));
 }
 
-fn load_cards(d: &mut String, a: &Antenna, mesh: &Mesh) {
+fn load_cards(d: &mut String, a: &Antenna, mesh: &Mesh, freq_mhz: f64) {
     if let Some(sigma) = a.wire_conductivity_s_m {
         let _ = writeln!(d, "LD 5 0 0 0 {sigma:e}");
     }
@@ -83,9 +83,10 @@ fn load_cards(d: &mut String, a: &Antenna, mesh: &Mesh) {
             let segment = mesh.segment_at(i, load.at);
             let _ = writeln!(
                 d,
-                "LD 0 {} {segment} {segment} {:.6e} {:.6e} {:.6e}",
+                "LD {} {} {segment} {segment} {:.6e} {:.6e} {:.6e}",
+                u8::from(load.parallel),
                 i + 1,
-                load.r_ohm,
+                load.resistance_ohm(freq_mhz),
                 load.l_uh * 1e-6,
                 load.c_pf * 1e-12
             );
@@ -98,7 +99,8 @@ pub fn deck(a: &Antenna, mesh: &Mesh, sweep: Sweep, request: Request) -> Result<
     validate(a, mesh, sweep, request)?;
     let mut d = String::from("CM antenna-studio\nCE\n");
     geometry_cards(&mut d, a, mesh);
-    load_cards(&mut d, a, mesh);
+    // one resistance serves a whole sweep: take it at the middle
+    load_cards(&mut d, a, mesh, (sweep.start_mhz + sweep.stop_mhz()) / 2.0);
     match a.ground {
         Ground::Free {} => {}
         Ground::Perfect {} => d.push_str("GN 1\n"),

@@ -3,14 +3,14 @@
 use crate::station::Station;
 use crate::worker::{Job, Outcome, Worker};
 use crate::{form, preview, results};
-use model::{Antenna, Ground, Kind, Template};
+use model::{Antenna, Ground, Kind, Load, Template};
 
 const START_FREQ_MHZ: f64 = 14.1;
 
 pub enum Source {
     Template(Template),
     /// Opened from a project file; shown and solved, not edited.
-    File(Antenna),
+    File(Box<Antenna>),
 }
 
 pub struct App {
@@ -20,6 +20,9 @@ pub struct App {
     pub copper: bool,
     pub span: f64,
     pub station: Station,
+    /// Coils and traps, for a template or a file alike.
+    pub loads: Vec<Load>,
+    pub show_smith: bool,
     pub path: String,
     pub file_note: String,
     pub view: preview::View,
@@ -40,6 +43,8 @@ impl App {
             copper: true,
             span: 0.05,
             station: Station::default(),
+            loads: Vec::new(),
+            show_smith: false,
             path: "antenna.toml".into(),
             file_note: String::new(),
             view: preview::View::default(),
@@ -63,8 +68,9 @@ impl App {
                 let copper = self.copper.then_some(form::COPPER_S_M);
                 t.build(self.ground, copper)
             }
-            Source::File(a) => a.clone(),
+            Source::File(a) => (**a).clone(),
         };
+        antenna.loads = self.loads.clone();
         self.station.apply(&mut antenna);
         antenna
     }
@@ -74,6 +80,8 @@ impl App {
         // the coax stays; the transformer belongs to the antenna
         let built = template.build(self.ground, None);
         self.station.use_transformer(&built);
+        // they sat on the previous antenna's wires
+        self.loads.clear();
         self.source = Source::Template(template);
         self.file_note.clear();
     }
@@ -97,7 +105,8 @@ impl App {
             Ok(antenna) => {
                 self.file_note = format!("opened {}", antenna.name);
                 self.station.load(&antenna);
-                self.source = Source::File(antenna);
+                self.loads = antenna.loads.clone();
+                self.source = Source::File(Box::new(antenna));
                 true
             }
             Err(e) => {

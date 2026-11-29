@@ -1,6 +1,6 @@
 # antenna-studio: design ham antennas, view their patterns, account for every lost watt
 
-Runs on: a Linux desktop, by hand. No service, cron or port. Status: phase 3a (desktop app and command line, with a power budget).
+Runs on: a Linux desktop, by hand. No service, cron or port. Status: phase 3 (desktop app and command line, with power budget, tuner and Smith chart).
 Deploy: none; `cargo run` from this checkout.
 Config & secrets: no secrets. `ANTENNA_NEC_ENGINE` overrides the engine path,
 `ANTENNA_NECPP_PREFIX` the install prefix used by the build script (set both together).
@@ -21,7 +21,8 @@ Plan: [docs/plan.md](docs/plan.md). Findings: [docs/phase0.md](docs/phase0.md).
 TOML, metres, z is height. `[ground]` (`free`, `perfect` or `real`), one or more `[[wire]]`
 (name, start, end, diameter_mm, optional segments), one `[feed]` (wire, `at` 0..1, z0_ohm,
 impedance_ratio, transformer_loss_db), optional `[feedline]` (cable, length_m), optional
-`[measured]` (r_ohm, x_ohm, freq_mhz, at = "radio" or "antenna") and optional `[[load]]` series R-L-C (wire, `at`, r_ohm, l_uh, c_pf).
+`[measured]` (r_ohm, x_ohm, freq_mhz, at = "radio" or "antenna") and optional `[[load]]` (R-L-C in series, or `parallel = true` for a trap; `q` gives the coil a Q), optional
+`[tuner]` (kind = "l", "pi" or "t", inductor_q, capacitor_q, network_q) takes wire, `at`, r_ohm, l_uh, c_pf.
 Wires connect only where their ends coincide.
 
 ## Reading the output
@@ -46,7 +47,10 @@ gives the power into the antenna; the solver splits that into wire and loads, gr
 field. Cables: RG-58, RG-8X, RG-213, LMR-240, LMR-400, from datasheet tables (`crates/rf`).
 
 Assumptions to keep in mind:
-- The transmitter delivers full power into the coax. Tuner loss is not modelled yet.
+- The transmitter delivers its full power, into the tuner if there is one.
+- The tuner sits at the radio end of the coax. Its component values assume ideal parts; its loss
+  and leftover SWR use the Q figures given (defaults: inductor 100, capacitor 1000, network 3,
+  all guesses).
 - The transformer is an ideal ratio plus a fixed loss; 1 dB is assumed until you give one.
 - A measured impedance replaces the simulated one, only within 0.5% of its frequency.
 - The coax does not radiate: no common-mode current.

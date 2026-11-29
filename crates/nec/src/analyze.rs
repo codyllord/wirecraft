@@ -91,7 +91,11 @@ pub fn converge(engine: &Path, a: &Antenna, freq_mhz: f64) -> Result<Convergence
 pub fn average_gain_test(engine: &Path, a: &Antenna, freq_mhz: f64) -> Result<f64, Error> {
     let mut lossless = a.clone();
     lossless.wire_conductivity_s_m = None;
-    lossless.loads.iter_mut().for_each(|l| l.r_ohm = 0.0);
+    // zero is "absent" to the solver, which in a trap means no loss path at all
+    lossless
+        .loads
+        .iter_mut()
+        .for_each(|l| (l.r_ohm, l.q) = (0.0, None));
     if lossless.is_grounded() {
         lossless.ground = Ground::Perfect {};
     }

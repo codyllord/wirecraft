@@ -1,6 +1,7 @@
 //! The power budget for an antenna as described in its project file.
 
-use crate::{budget, cable, swr, Budget, Cable, End, Inputs, Line, Shares};
+use crate::{budget, cable, Budget, Cable, End, Inputs, Line, Shares, Topology, Tuner};
+use model::TunerKind;
 use model::{Antenna, MeasuredAt};
 use num_complex::Complex64;
 
@@ -28,6 +29,19 @@ fn coax_of(a: &Antenna) -> Result<Option<(&'static Cable, f64)>, String> {
         .transpose()
 }
 
+fn tuner_of(a: &Antenna) -> Option<Tuner> {
+    a.tuner.map(|t| Tuner {
+        topology: match t.kind {
+            TunerKind::L => Topology::L,
+            TunerKind::Pi => Topology::Pi,
+            TunerKind::T => Topology::T,
+        },
+        inductor_q: t.inductor_q,
+        capacitor_q: t.capacitor_q,
+        network_q: t.network_q,
+    })
+}
+
 /// Problems with the station description that can be found without solving anything.
 pub fn check_station(a: &Antenna) -> Result<(), String> {
     let not_negative = |v: f64| v.is_finite() && v >= 0.0;
@@ -40,6 +54,13 @@ pub fn check_station(a: &Antenna) -> Result<(), String> {
     }
     if !not_negative(a.feed.effective_transformer_loss_db()) {
         return Err("transformer loss cannot be negative".into());
+    }
+    let usable = |q: f64| q.is_finite() && q > 0.0;
+    let bad_tuner = |t: model::TunerSettings| {
+        !(usable(t.inductor_q) && usable(t.capacitor_q) && usable(t.network_q))
+    };
+    if a.tuner.is_some_and(bad_tuner) {
+        return Err("tuner Q values must be positive".into());
     }
     let bad_reading = |m: model::Measured| !(m.r_ohm > 0.0 && m.x_ohm.is_finite());
     if a.measured.is_some_and(bad_reading) {
@@ -83,6 +104,7 @@ pub fn predict(
         measured,
         shares,
         grounded: a.is_grounded(),
+        tuner: tuner_of(a),
     })?;
     if a.feed.has_transformer() && a.feed.transformer_loss_db.is_none() {
         notes.push(format!(
@@ -99,11 +121,18 @@ pub fn predict(
     if coax.is_some_and(|(c, _)| c.name == "LMR-400") && freq_mhz < 50.0 {
         notes.push("LMR-400 loss below 50 MHz is extrapolated from its datasheet".into());
     }
-    if budget.swr_at_radio > FOLDBACK_SWR {
-        notes.push(format!(
-            "SWR {:.1} at the radio: full power assumes a tuner, whose loss is not counted",
+    match &budget.network {
+        None if budget.swr_at_radio > FOLDBACK_SWR => notes.push(format!(
+            "SWR {:.1} at the radio: full power assumes a tuner; choose one to count its loss",
             budget.swr_at_radio
-        ));
+        )),
+        None => {}
+        Some(network) => {
+            notes.push("tuner component Q values are typical guesses unless you set them".into());
+            if network.network_q_raised {
+                notes.push("tuner Q was raised: the chosen value cannot match this load".into());
+            }
+        }
     }
     Ok(Prediction {
         budget,
@@ -112,8 +141,8 @@ pub fn predict(
     })
 }
 
-/// SWR at the radio end of the coax for a simulated antenna impedance, for sweep plots.
-pub fn swr_at_radio(a: &Antenna, freq_mhz: f64, simulated: Complex64) -> Option<f64> {
+/// What the radio end of the coax shows for a simulated antenna impedance (before any tuner).
+pub fn impedance_at_radio(a: &Antenna, freq_mhz: f64, simulated: Complex64) -> Option<Complex64> {
     let (coax, length_m) = coax_of(a).ok()??;
     let line = Line::new(
         50.0,
@@ -122,8 +151,7 @@ pub fn swr_at_radio(a: &Antenna, freq_mhz: f64, simulated: Complex64) -> Option<
         coax.velocity_factor,
         freq_mhz,
     );
-    let load = simulated / a.feed.impedance_ratio;
-    Some(swr(line.input_impedance(load), 50.0))
+    Some(line.input_impedance(simulated / a.feed.impedance_ratio))
 }
 
 #[cfg(test)]
@@ -184,6 +212,6 @@ mod tests {
         assert!(check_station(&efhw("")).is_ok());
         let a = efhw("[feedline]\ncable = \"wet string\"\nlength_m = 10.0");
         assert!(predict(&a, 14.1, Complex64::new(50.0, 0.0), SHARES, 100.0).is_err());
-        assert!(swr_at_radio(&a, 14.1, Complex64::new(50.0, 0.0)).is_none());
+        assert!(impedance_at_radio(&a, 14.1, Complex64::new(50.0, 0.0)).is_none());
     }
 }

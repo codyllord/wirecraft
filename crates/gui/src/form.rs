@@ -1,6 +1,7 @@
 //! The left panel: what antenna, at what frequency, over what.
 
 use crate::app::{App, Source};
+use crate::loads;
 use egui::{ComboBox, DragValue, Ui};
 use model::{Field, Ground, Kind, Template};
 
@@ -130,8 +131,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             .checkbox(&mut app.copper, "Copper wire (else lossless)")
             .changed();
     } else {
-        ui.label("Loaded from a file. Edit the file and open it again,");
-        ui.label("or pick a template above.");
+        ui.label("Wires and ground come from the file. Coils, traps and");
+        ui.label("the station can still be changed here.");
     }
     ui.separator();
     let mut percent = app.span * 100.0;
@@ -141,6 +142,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         changed |= ui.add(drag.suffix(" %")).changed();
     });
     app.span = percent / 100.0;
+    ui.separator();
+    changed |= loads::show(ui, &app.antenna(), &mut app.loads, app.freq_mhz);
     ui.separator();
     // affects only the budget, so nothing needs solving again
     app.station.show(ui, app.freq_mhz);

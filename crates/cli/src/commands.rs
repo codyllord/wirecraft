@@ -150,10 +150,26 @@ fn print_budget(out: &mut impl Write, a: &Antenna, c: &Convergence, power_w: f64
             b.at_radio.re, b.at_radio.im, b.swr_at_radio
         )?;
     }
+    if let Some(network) = &b.network {
+        let parts: Vec<String> = network.elements.iter().map(describe_element).collect();
+        writeln!(
+            out,
+            "  tuner           {} (load side first)",
+            parts.join(", ")
+        )?;
+    }
     for note in &p.notes {
         writeln!(out, "  note: {note}")?;
     }
     Ok(())
+}
+
+fn describe_element(e: &rf::Element) -> String {
+    let place = if e.series { "series" } else { "shunt" };
+    match e.part {
+        rf::Part::InductorUh(v) => format!("{place} {v:.2} uH"),
+        rf::Part::CapacitorPf(v) => format!("{place} {v:.0} pF"),
+    }
 }
 
 pub fn run(out: &mut impl Write, engine: &Path, file: &Path, freqs: &[f64], power_w: f64) -> Done {

@@ -91,6 +91,9 @@ fn check_description(a: &Antenna, mesh: &Mesh, out: &mut Issues) {
 fn check_values(a: &Antenna, out: &mut Issues) {
     let not_negative = |v: f64| v.is_finite() && v >= 0.0;
     for l in &a.loads {
+        if l.q.is_some_and(|q| !positive(q)) {
+            out.error(format!("load on {:?}: Q must be positive", l.wire));
+        }
         if ![l.r_ohm, l.l_uh, l.c_pf].into_iter().all(not_negative) {
             out.error(format!(
                 "load on {:?}: r, l and c cannot be negative",
@@ -230,6 +233,8 @@ mod tests {
             r_ohm: -50.0,
             l_uh: 0.0,
             c_pf: 0.0,
+            parallel: false,
+            q: None,
         });
         assert!(has(&issues(&a, 14.2), Severity::Error, "negative"));
         let mut a = dipole();
