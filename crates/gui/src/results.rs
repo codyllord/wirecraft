@@ -60,7 +60,13 @@ fn table(ui: &mut Ui, analysis: &Analysis, reference_ohm: f64) {
     }
 }
 
-fn compare_controls(ui: &mut Ui, kept: &mut Option<Kept>, outcome: &Outcome, solved: &Antenna) {
+fn compare_controls(
+    ui: &mut Ui,
+    kept: &mut Option<Kept>,
+    outcome: &Outcome,
+    solved: &Antenna,
+    current: bool,
+) {
     let Ok(analysis) = &outcome.analysis else {
         return;
     };
@@ -68,7 +74,9 @@ fn compare_controls(ui: &mut Ui, kept: &mut Option<Kept>, outcome: &Outcome, sol
         ui.monospace(k.summary());
     }
     ui.horizontal(|ui| {
-        if ui.button("Keep for comparison").clicked() {
+        // an old solution must not be filed under the station as it is now
+        let keep = egui::Button::new("Keep for comparison");
+        if ui.add_enabled(current, keep).clicked() {
             *kept = Some(Kept {
                 antenna: solved.clone(),
                 result: analysis.convergence.fine.clone(),
@@ -110,7 +118,8 @@ pub fn numbers(app: &mut App, ui: &mut Ui) {
             let mut solved = outcome.job.antenna.clone();
             app.station.apply(&mut solved);
             table(ui, analysis, solved.feed.reference_ohm());
-            compare_controls(ui, &mut app.kept, outcome, &solved);
+            let current = outcome.serial == app.wanted;
+            compare_controls(ui, &mut app.kept, outcome, &solved, current);
             ui.separator();
             if outcome.serial == app.wanted {
                 budget_view::show(ui, &solved, analysis, app.station.power_w);
@@ -124,7 +133,9 @@ pub fn numbers(app: &mut App, ui: &mut Ui) {
     }
 }
 
-fn patterns(ui: &mut Ui, r: &FreqResult, kept: Option<&FreqResult>, grounded: bool) {
+fn patterns(ui: &mut Ui, r: &FreqResult, kept: Option<&Kept>, grounded: bool) {
+    let kept_grounded = kept.is_some_and(|k| k.antenna.is_grounded());
+    let kept = kept.map(|k| &k.result);
     let (Some(peak), Some((theta, phi))) = (r.peak(), r.cut_angles()) else {
         return;
     };
@@ -141,7 +152,7 @@ fn patterns(ui: &mut Ui, r: &FreqResult, kept: Option<&FreqResult>, grounded: bo
     let max_dbi = kept
         .and_then(|k| k.peak())
         .map_or(peak.gain_dbi, |k| k.gain_dbi.max(peak.gain_dbi));
-    if let Some(&first) = kept_elevation.first().filter(|_| !grounded) {
+    if let Some(&first) = kept_elevation.first().filter(|_| !kept_grounded) {
         kept_elevation.push(first);
     }
     // in free space the cut is a full circle (-90..270): join its ends
@@ -200,12 +211,7 @@ pub fn plots(app: &mut App, ui: &mut Ui) {
     };
     let solved = &outcome.job.antenna;
     let kept = app.kept.as_ref();
-    patterns(
-        ui,
-        &analysis.convergence.fine,
-        kept.map(|k| &k.result),
-        solved.is_grounded(),
-    );
+    patterns(ui, &analysis.convergence.fine, kept, solved.is_grounded());
     ui.separator();
     let mut described = solved.clone();
     // a new station must not be laid over the previous antenna's sweep

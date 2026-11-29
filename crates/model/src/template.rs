@@ -243,7 +243,7 @@ impl Template {
                 let mut wires = vec![wire(
                     "radiator",
                     [0.0, 0.0, z],
-                    [0.0, 0.0, round_mm(z + radiator_m)],
+                    [0.0, 0.0, z + radiator_m],
                     d,
                 )];
                 for i in 0..radials {

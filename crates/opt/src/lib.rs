@@ -14,6 +14,7 @@ const MAX_TRIALS: usize = 400;
 /// Whatever the goals, SWR may not rise past this (or past where it started, if worse):
 /// unguarded, a search happily buys front-to-back with an antenna nothing can feed.
 const SWR_LIMIT: f64 = 3.0;
+const INFEASIBLE: f64 = 1e6;
 /// Front-to-back beyond this earns nothing more: very deep nulls are fragile.
 const ENOUGH_FRONT_TO_BACK_DB: f64 = 30.0;
 
@@ -47,9 +48,13 @@ pub struct Metrics {
 }
 
 impl Metrics {
-    /// Lower is better. `swr_limit` is the highest SWR that goes unpunished.
+    /// Lower is better. Anything past `swr_limit` costs more than any goal can repay, but is
+    /// still ordered by SWR so the search can find its way back.
     pub fn cost(&self, goals: Goals, reference_ohm: f64, swr_limit: f64) -> f64 {
-        let mut cost = 5.0 * (self.swr - swr_limit).max(0.0);
+        if self.swr > swr_limit {
+            return INFEASIBLE + self.swr;
+        }
+        let mut cost = 0.0;
         if goals.resonance {
             cost += 10.0 * self.x_ohm.abs() / reference_ohm;
         }
@@ -98,11 +103,18 @@ pub struct Outcome {
     pub settled: bool,
 }
 
-fn solve(p: &Problem<'_>, a: &Antenna, mesh: &Mesh) -> Result<FreqResult, String> {
+fn solve(p: &Problem<'_>, a: &Antenna, mesh: &Mesh) -> Result<FreqResult, nec::Error> {
     let request = Request::Pattern { step_deg: 5 };
-    nec::solve(p.engine, a, mesh, Sweep::single(p.freq_mhz), request)
-        .map(|mut r| r.remove(0))
-        .map_err(|e| e.to_string())
+    nec::solve(p.engine, a, mesh, Sweep::single(p.freq_mhz), request).map(|mut r| r.remove(0))
+}
+
+/// A trial the checks or the engine reject for its shape, as opposed to the engine failing.
+fn bad_geometry(e: &nec::Error) -> bool {
+    match e {
+        nec::Error::Model(_) => true,
+        nec::Error::Engine(why) => why.contains("GEOMETRY"),
+        nec::Error::Parse(_) => false,
+    }
 }
 
 fn metrics(r: &FreqResult, reference_ohm: f64, theta_deg: f64) -> Metrics {
@@ -144,34 +156,48 @@ pub fn optimise(
         return Err("choose at least one dimension to change".into());
     }
     let first = build(&p.start);
-    // one mesh throughout: re-meshing as lengths change would put steps in the cost
-    let mesh = Mesh::new(&first, p.freq_mhz);
+    // one mesh throughout, since re-meshing as lengths change would put steps in the cost; the
+    // finer one, so the figures agree with the results panel
+    let mesh = Mesh::new(&first, p.freq_mhz).refined();
     let reference = first.feed.reference_ohm();
-    let start_result = solve(p, &first, &mesh)?;
-    let peak = start_result.peak().ok_or("no pattern from the engine")?;
-    let theta = peak
-        .theta_deg
-        .min(if first.is_grounded() { 85.0 } else { 180.0 });
+    let start_result = solve(p, &first, &mesh).map_err(|e| e.to_string())?;
+    // never straight overhead, where azimuth 0 and 180 are the same direction
+    let (theta, _) = start_result
+        .cut_angles()
+        .ok_or("no pattern from the engine")?;
     let before = metrics(&start_result, reference, theta);
     let limit = before.swr.max(SWR_LIMIT);
     let mut trials = 0;
     let mut best = before.cost(p.goals, reference, limit);
     let mut stopped = false;
+    let mut failure = None;
     let cost = |factors: &[f64]| {
+        if stopped || failure.is_some() {
+            return None;
+        }
         let antenna = build(&with_values(&p.start, &p.variables, factors));
+        let cost = match solve(p, &antenna, &mesh) {
+            Ok(r) => metrics(&r, reference, theta).cost(p.goals, reference, limit),
+            Err(e) if bad_geometry(&e) => f64::INFINITY,
+            Err(e) => {
+                failure = Some(e.to_string());
+                return None;
+            }
+        };
         trials += 1;
-        // a geometry the checks or the engine reject is simply a very bad trial
-        let cost = solve(p, &antenna, &mesh).map_or(f64::INFINITY, |r| {
-            metrics(&r, reference, theta).cost(p.goals, reference, limit)
-        });
         best = best.min(cost);
-        stopped |= !progress(trials, best);
-        (!stopped).then_some(cost)
+        // stop before the next trial, keeping this one
+        stopped = !progress(trials, best);
+        Some(cost)
     };
     let start = vec![1.0; p.variables.len()];
     let found = minimise(&start, (1.0 - REACH, 1.0 + REACH), MAX_TRIALS, cost);
+    if let Some(why) = failure {
+        return Err(why);
+    }
     let template = with_values(&p.start, &p.variables, &found.at);
-    let after = metrics(&solve(p, &build(&template), &mesh)?, reference, theta);
+    let improved = solve(p, &build(&template), &mesh).map_err(|e| e.to_string())?;
+    let after = metrics(&improved, reference, theta);
     Ok(Outcome {
         template,
         before,
@@ -237,10 +263,25 @@ mod tests {
         );
         // and not by ruining the feed
         assert!(
-            out.after.swr < out.before.swr.max(SWR_LIMIT) + 0.2,
+            out.after.swr <= out.before.swr.max(SWR_LIMIT),
             "{:?}",
             out.after
         );
+    }
+
+    #[test]
+    fn an_engine_that_fails_is_an_error_not_a_poor_trial() {
+        let problem = Problem {
+            engine: Path::new("/no/such/engine"),
+            start: Template::sized(Kind::Dipole, 14.1),
+            variables: vec![0],
+            goals: Goals {
+                swr: true,
+                ..Goals::default()
+            },
+            freq_mhz: 14.1,
+        };
+        assert!(optimise(&problem, |t| t.build(ground(), None), |_, _| true).is_err());
     }
 
     #[test]
@@ -258,7 +299,7 @@ mod tests {
         };
         let build = |t: &Template| t.build(ground(), None);
         let out = optimise(&problem, build, |trial, _| trial < 3).unwrap();
-        assert!(!out.settled && out.trials <= 4);
+        assert!(!out.settled && out.trials == 3, "{}", out.trials);
         problem.variables.clear();
         assert!(optimise(&problem, build, |_, _| true).is_err());
     }

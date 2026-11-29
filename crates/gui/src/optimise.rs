@@ -17,6 +17,8 @@ struct Running {
     messages: Receiver<Message>,
     stop: Arc<AtomicBool>,
     trial: usize,
+    /// What the run started from; edits made while it runs make the result out of date.
+    basis: String,
 }
 
 #[derive(Default)]
@@ -38,7 +40,7 @@ fn fingerprint(template: &Template, antenna: &Antenna, freq_mhz: f64) -> String 
 
 impl Optimiser {
     /// Collect messages from a running search.
-    fn poll(&mut self, basis: &str) {
+    fn poll(&mut self) {
         let Some(running) = &mut self.running else {
             return;
         };
@@ -47,7 +49,7 @@ impl Optimiser {
                 Ok(Message::Progress(trial)) => running.trial = trial,
                 Ok(Message::Done(result)) => {
                     match *result {
-                        Ok(outcome) => self.found = Some((basis.to_string(), outcome)),
+                        Ok(outcome) => self.found = Some((running.basis.clone(), outcome)),
                         Err(e) => self.error = e,
                     }
                     break;
@@ -64,6 +66,7 @@ impl Optimiser {
 
     fn start(&mut self, ctx: &egui::Context, template: Template, antenna: Antenna, freq_mhz: f64) {
         let variables: Vec<usize> = (0..self.vary.len()).filter(|&i| self.vary[i]).collect();
+        let basis = fingerprint(&template, &antenna, freq_mhz);
         let (goals, stop) = (self.goals, Arc::new(AtomicBool::new(false)));
         let (send, messages) = channel();
         let (flag, ctx) = (stop.clone(), ctx.clone());
@@ -99,6 +102,7 @@ impl Optimiser {
             messages,
             stop,
             trial: 0,
+            basis,
         });
     }
 
@@ -115,7 +119,7 @@ impl Optimiser {
         ui.checkbox(&mut self.goals.swr, "Low SWR");
         ui.checkbox(&mut self.goals.gain, "Gain towards azimuth 0°");
         ui.checkbox(&mut self.goals.front_to_back, "Front to back");
-        ui.weak("SWR is held to 3, or to where it started.");
+        ui.weak("SWR is never allowed past 3, or where it started.");
         ui.label("May change, up to 25% either way");
         for ((label, _), vary) in template.lengths_mut().into_iter().zip(&mut self.vary) {
             ui.checkbox(vary, label);
@@ -175,7 +179,7 @@ pub fn show(app: &mut App, ui: &mut Ui) -> bool {
     if optimiser.running.is_none() {
         optimiser.choices(ui, template);
     }
-    optimiser.poll(&basis);
+    optimiser.poll();
     if let Some(running) = &optimiser.running {
         ui.horizontal(|ui| {
             ui.spinner();

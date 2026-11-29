@@ -2,6 +2,9 @@
 
 /// Size of the first steps, as a fraction of a dimension.
 const FIRST_STEP: f64 = 0.04;
+/// A restart has to gain this much to be worth another.
+const WORTH_RESTARTING: f64 = 1e-6;
+const MAX_RESTARTS: usize = 4;
 /// The simplex has settled when it is this small in every direction.
 const SETTLED_SIZE: f64 = 2e-4;
 
@@ -36,7 +39,22 @@ pub fn minimise(
         }
         Some((x, cost))
     };
-    let settled = descend(start, &mut eval).is_some();
+    // Clamping can flatten the simplex against a bound, where it can never leave. So once it
+    // settles, start a fresh one from the best point until that stops paying.
+    let mut from = start.to_vec();
+    let mut reached = f64::INFINITY;
+    let mut settled = false;
+    for _ in 0..=MAX_RESTARTS {
+        let Some(lowest) = descend(&from, bounds.1, &mut eval) else {
+            settled = false;
+            break;
+        };
+        settled = true;
+        if lowest.1 > reached - WORTH_RESTARTING {
+            break;
+        }
+        (from, reached) = lowest;
+    }
     Found {
         at: best.0,
         cost: best.1,
@@ -45,13 +63,22 @@ pub fn minimise(
     }
 }
 
-/// `None` if `eval` called a halt; `Some` once the simplex has settled.
-fn descend(start: &[f64], eval: &mut impl FnMut(Vec<f64>) -> Option<Vertex>) -> Option<()> {
+/// `None` if `eval` called a halt; the simplex's lowest point once it has settled.
+fn descend(
+    start: &[f64],
+    upper: f64,
+    eval: &mut impl FnMut(Vec<f64>) -> Option<Vertex>,
+) -> Option<Vertex> {
     let n = start.len();
     let mut simplex = vec![eval(start.to_vec())?];
     for i in 0..n {
         let mut x = start.to_vec();
-        x[i] += FIRST_STEP;
+        // step inwards from an upper bound, or the step would be clamped away
+        x[i] += if x[i] + FIRST_STEP > upper {
+            -FIRST_STEP
+        } else {
+            FIRST_STEP
+        };
         simplex.push(eval(x)?);
     }
     loop {
@@ -61,7 +88,7 @@ fn descend(start: &[f64], eval: &mut impl FnMut(Vec<f64>) -> Option<Vertex>) -> 
             .map(|(i, v)| (v - simplex[0].0[i]).abs())
             .fold(0.0, f64::max);
         if size < SETTLED_SIZE {
-            return Some(());
+            return Some(simplex.swap_remove(0));
         }
         step(&mut simplex, eval)?;
     }
@@ -117,6 +144,17 @@ mod tests {
         let found = minimise(&[1.0, 1.0], (0.5, 1.5), 500, f);
         assert!(found.settled, "{}", found.trials);
         assert!((found.at[0] - 1.1).abs() < 1e-3 && (found.at[1] - 0.9).abs() < 1e-3);
+    }
+
+    #[test]
+    fn does_not_stick_to_a_bound() {
+        // a curved valley whose descent runs into the upper bound before turning back inside
+        let f = |x: &[f64]| {
+            let (a, b) = (x[0] - 1.45, x[1] - 1.0);
+            Some(a * a + 50.0 * (b - 2.0 * a * a).powi(2))
+        };
+        let found = minimise(&[0.6, 1.4], (0.5, 1.5), 2000, f);
+        assert!(found.cost < 1e-5, "{:?} {}", found.at, found.cost);
     }
 
     #[test]
