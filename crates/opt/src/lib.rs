@@ -113,7 +113,7 @@ fn bad_geometry(e: &nec::Error) -> bool {
     match e {
         nec::Error::Model(_) => true,
         nec::Error::Engine(why) => why.contains("GEOMETRY"),
-        nec::Error::Parse(_) => false,
+        nec::Error::Parse(_) | nec::Error::Deck(_) => false,
     }
 }
 

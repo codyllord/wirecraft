@@ -29,6 +29,8 @@ pub struct App {
     pub optimiser: optimise::Optimiser,
     pub kept: Option<Kept>,
     pub editor: Editor,
+    /// The last hand-edited antenna that was replaced, so it can be brought back.
+    pub aside: Option<(Antenna, Vec<Load>)>,
     /// Undo steps for a custom antenna and its loads.
     pub history: History<Snapshot>,
     pub path: String,
@@ -57,6 +59,7 @@ impl App {
             optimiser: optimise::Optimiser::default(),
             kept: None,
             editor: Editor::default(),
+            aside: None,
             history: History::new(Snapshot::default()),
             path: "antenna.toml".into(),
             file_note: String::new(),
@@ -89,7 +92,23 @@ impl App {
         antenna
     }
 
+    /// Keep a hand-edited antenna before something else takes its place.
+    pub fn set_aside(&mut self) {
+        if let Source::Custom(a) = &self.source {
+            self.aside = Some(((**a).clone(), self.loads.clone()));
+        }
+    }
+
+    pub fn restore_aside(&mut self) {
+        if let Some((mut antenna, loads)) = self.aside.take() {
+            antenna.loads = loads;
+            self.set_aside();
+            self.use_custom(antenna);
+        }
+    }
+
     pub fn use_template(&mut self, kind: Kind) {
+        self.set_aside();
         let template = Template::sized(kind, self.freq_mhz);
         // the coax stays; the transformer belongs to the antenna
         let built = template.build(self.ground, None);
@@ -121,7 +140,8 @@ impl App {
     /// Note an edit once it is finished, not on every frame of a drag.
     fn remember(&mut self, ctx: &egui::Context) {
         if let Source::Custom(a) = &self.source {
-            if !ctx.input(|i| i.pointer.any_down()) {
+            // nor half way through typing a number or a name
+            if !ctx.input(|i| i.pointer.any_down()) && !ctx.egui_wants_keyboard_input() {
                 self.history.record(&Snapshot::of(a, &self.loads));
             }
         }
@@ -137,7 +157,8 @@ impl App {
         if let (Source::Custom(a), Some(antenna)) = (&mut self.source, state.antenna) {
             **a = antenna;
             self.loads = state.loads;
-            self.editor = Editor::default();
+            // keep the selection; only the name being shown is out of date
+            self.editor.forget_name();
             self.recompute();
         }
     }

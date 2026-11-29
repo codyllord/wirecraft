@@ -23,6 +23,8 @@ pub enum Error {
     Engine(String),
     /// The listing did not look the way we expect.
     Parse(String),
+    /// A deck from elsewhere that cannot be imported.
+    Deck(String),
 }
 
 impl std::fmt::Display for Error {
@@ -31,6 +33,7 @@ impl std::fmt::Display for Error {
             Error::Model(m) => write!(f, "bad model: {m}"),
             Error::Engine(m) => write!(f, "engine: {m}"),
             Error::Parse(m) => write!(f, "cannot parse listing: {m}"),
+            Error::Deck(m) => write!(f, "cannot import deck: {m}"),
         }
     }
 }

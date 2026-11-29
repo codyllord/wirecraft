@@ -20,7 +20,7 @@ fn coordinates(ui: &mut Ui, label: &str, p: &mut [f64; 3]) -> bool {
         for (axis, value) in ["x ", "y ", "z "].into_iter().zip(p) {
             let drag = DragValue::new(value)
                 .speed(0.02)
-                .max_decimals(3)
+                .max_decimals(6) // enough that clicking in and out cannot move a junction
                 .prefix(axis);
             changed |= ui.add(drag).changed();
         }
@@ -58,13 +58,46 @@ impl Editor {
         }
     }
 
+    /// Drop the typed name without applying it (after undo or redo).
+    pub fn forget_name(&mut self) {
+        self.naming = None;
+    }
+
+    /// Apply a name still being typed, before the box is pointed at something else.
+    fn commit_name(&mut self, a: &mut Antenna, loads: &mut [Load]) -> bool {
+        match self.naming {
+            Some(i) if i < a.wires.len() && a.wires[i].name != self.name => {
+                edit::rename(a, loads, i, &self.name)
+            }
+            _ => false,
+        }
+    }
+
+    fn segments(ui: &mut Ui, w: &mut model::Wire) -> bool {
+        let mut automatic = w.segments.is_none();
+        let mut changed = ui
+            .checkbox(&mut automatic, "Segments follow frequency")
+            .changed();
+        if changed {
+            w.segments = (!automatic).then_some(21);
+        }
+        if let Some(n) = &mut w.segments {
+            ui.horizontal(|ui| {
+                ui.label("Segments");
+                changed |= ui.add(DragValue::new(n).range(1..=2000)).changed();
+            });
+        }
+        changed
+    }
+
     fn selected_wire(&mut self, ui: &mut Ui, a: &mut Antenna, loads: &mut [Load]) -> bool {
         let i = self.selected;
+        let mut changed = false;
         if self.naming != Some(i) {
+            changed |= self.commit_name(a, loads);
             self.naming = Some(i);
             self.name = a.wires[i].name.clone();
         }
-        let mut changed = false;
         ui.horizontal(|ui| {
             ui.label("Name");
             let typed = ui.text_edit_singleline(&mut self.name);
@@ -84,10 +117,12 @@ impl Editor {
             let drag = DragValue::new(&mut w.diameter_mm)
                 .speed(0.05)
                 .range(0.05..=500.0)
+                .max_decimals(6)
                 .clamp_existing_to_range(false)
                 .suffix(" mm");
             changed |= ui.add(drag).changed();
         });
+        changed |= Self::segments(ui, &mut a.wires[i]);
         changed
     }
 
@@ -122,19 +157,27 @@ impl Editor {
         }
         self.selected = self.selected.min(a.wires.len() - 1);
         ui.heading("Wires");
+        let before = self.selected;
         self.list(ui, a);
         let mut changed = false;
+        if self.selected != before {
+            changed |= self.commit_name(a, loads);
+            self.naming = None;
+        }
         ui.horizontal(|ui| {
             if ui.button("+ Wire").clicked() {
+                self.commit_name(a, loads);
                 self.selected = edit::add_wire(a, self.selected);
                 changed = true;
             }
             if ui.button("Split").clicked() {
+                self.commit_name(a, loads);
                 edit::split(a, loads, self.selected);
                 changed = true;
             }
             let more = a.wires.len() > 1;
             if ui.add_enabled(more, egui::Button::new("Delete")).clicked() {
+                self.commit_name(a, loads);
                 edit::remove(a, loads, self.selected);
                 self.selected = self.selected.saturating_sub(1);
                 changed = true;

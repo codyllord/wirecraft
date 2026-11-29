@@ -185,6 +185,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             .max_decimals(4);
         changed |= ui.add(drag.suffix(" MHz")).changed();
     });
+    if app.aside.is_some() && ui.button("Back to my edited antenna").clicked() {
+        app.restore_aside();
+        changed = true;
+    }
     changed |= antenna_section(app, ui);
     ui.separator();
     let mut percent = app.span * 100.0;

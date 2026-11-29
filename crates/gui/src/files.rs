@@ -10,7 +10,13 @@ fn is_deck(path: &str) -> bool {
 
 impl App {
     fn read(&self) -> Result<(Antenna, Option<f64>, String), String> {
-        let text = std::fs::read_to_string(&self.path).map_err(|e| e.to_string())?;
+        // old tools write comments in Latin-1: a stray byte must not refuse the whole deck
+        let bytes = std::fs::read(&self.path).map_err(|e| e.to_string())?;
+        let text = if is_deck(&self.path) {
+            String::from_utf8_lossy(&bytes).into_owned()
+        } else {
+            String::from_utf8(bytes).map_err(|e| e.to_string())?
+        };
         if !is_deck(&self.path) {
             let antenna = Antenna::from_toml(&text).map_err(|e| e.to_string())?;
             let note = format!("opened {}", antenna.name);
@@ -29,6 +35,7 @@ impl App {
     pub fn open(&mut self) -> bool {
         match self.read() {
             Ok((antenna, freq_mhz, note)) => {
+                self.set_aside();
                 self.station.load(&antenna);
                 self.freq_mhz = freq_mhz.unwrap_or(self.freq_mhz);
                 self.use_custom(antenna);

@@ -17,6 +17,8 @@ pub struct Imported {
 struct Card<'a> {
     name: String,
     fields: Vec<&'a str>,
+    /// Everything after the card name, as written.
+    rest: &'a str,
     line: usize,
 }
 
@@ -25,7 +27,7 @@ impl Card<'_> {
     fn number(&self, i: usize) -> Result<f64, Error> {
         self.fields.get(i).map_or(Ok(0.0), |text| {
             text.parse().map_err(|_| {
-                Error::Parse(format!(
+                Error::Deck(format!(
                     "line {}: {} has a bad number {text:?}",
                     self.line, self.name
                 ))
@@ -63,7 +65,7 @@ impl Builder {
         let segments = c.integer(1)?;
         let radius = c.number(8)?;
         if !(1..=10_000).contains(&segments) || radius <= 0.0 {
-            return Err(Error::Parse(format!(
+            return Err(Error::Deck(format!(
                 "line {}: wire needs segments and a radius (tapered wires are not supported)",
                 c.line
             )));
@@ -106,11 +108,7 @@ impl Builder {
                 permittivity: c.number(4)?,
                 conductivity_s_m: c.number(5)?,
             },
-            other => {
-                return Err(Error::Parse(format!(
-                    "ground type {other} is not supported"
-                )))
-            }
+            other => return Err(Error::Deck(format!("ground type {other} is not supported"))),
         };
         if c.integer(1)? != 0 {
             self.warnings.push("ground radial screen ignored".into());
@@ -136,7 +134,7 @@ impl Builder {
 
     fn card(&mut self, c: &Card<'_>) -> Result<(), Error> {
         match c.name.as_str() {
-            "CM" if self.name.is_empty() => self.name = c.fields.join(" "),
+            "CM" if self.name.is_empty() => self.name = c.rest.trim().to_string(),
             "CM" | "CE" | "GE" | "EN" | "XQ" | "RP" | "PT" | "EK" => {}
             "GW" => self.wire(c)?,
             "GS" => self.scale(c.number(2)?),
@@ -149,10 +147,11 @@ impl Builder {
                 .warnings
                 .push("only one voltage source is supported; others ignored".into()),
             "FR" => self.freq_mhz = self.freq_mhz.or(Some(c.number(4)?)),
-            // these move, copy or add metal: skipping one would give a different antenna
-            "GA" | "GH" | "GM" | "GX" | "GR" | "GC" | "GF" | "SP" | "SM" | "SC" => {
-                return Err(Error::Parse(format!(
-                    "line {}: geometry card {} is not supported",
+            // these move, copy or add metal, or connect lines and networks: skipping one would
+            // give a different antenna
+            "GA" | "GH" | "GM" | "GX" | "GR" | "GC" | "GF" | "SP" | "SM" | "SC" | "TL" | "NT" => {
+                return Err(Error::Deck(format!(
+                    "line {}: the {} card is not supported",
                     c.line, c.name
                 )));
             }
@@ -189,19 +188,24 @@ impl Builder {
                 .filter(|w| tag == 0 || w.tag == tag)
                 .map(|w| i64::from(w.segments))
                 .sum();
-            let from = if from == 0 { 1 } else { from };
-            let to = match (to, from) {
-                (0, 1) => all,
-                (0, from) => from,
-                (to, _) => to,
+            // both zero means every segment; a lone first number means just that one
+            let (from, to) = match (from, to) {
+                (0, 0) => (1, all),
+                (from, 0) => (from, from),
+                (from, to) => (from.max(1), to),
             };
+            if from > to {
+                return Err(Error::Deck(format!(
+                    "a load on tag {tag} covers no segments"
+                )));
+            }
             if to - from > 500 {
-                return Err(Error::Parse("a load covers too many segments".into()));
+                return Err(Error::Deck("a load covers too many segments".into()));
             }
             for segment in from..=to {
                 let (i, at) = self
                     .locate(tag, segment)
-                    .ok_or_else(|| Error::Parse(format!("load on missing segment {segment}")))?;
+                    .ok_or_else(|| Error::Deck(format!("load on missing segment {segment}")))?;
                 out.push(Load {
                     wire: self.wires[i].wire.name.clone(),
                     at,
@@ -218,14 +222,14 @@ impl Builder {
 
     fn finish(mut self) -> Result<Imported, Error> {
         if self.wires.is_empty() {
-            return Err(Error::Parse("no wires (GW cards) in the file".into()));
+            return Err(Error::Deck("no wires (GW cards) in the file".into()));
         }
         let (tag, segment) = self
             .feed
-            .ok_or_else(|| Error::Parse("no voltage source (EX 0 card)".into()))?;
+            .ok_or_else(|| Error::Deck("no voltage source (EX 0 card)".into()))?;
         let (fed, at) = self
             .locate(tag, segment)
-            .ok_or_else(|| Error::Parse("the source is on a segment that does not exist".into()))?;
+            .ok_or_else(|| Error::Deck("the source is on a segment that does not exist".into()))?;
         let loads = self.loads()?;
         if self.wires.iter().any(|w| w.segments % 2 == 0) {
             self.warnings
@@ -263,6 +267,8 @@ impl Builder {
 /// Fields may be separated by spaces, tabs or commas, and may follow the card name directly.
 pub fn import(deck: &str) -> Result<Imported, Error> {
     let mut builder = Builder::default();
+    // a byte order mark would otherwise hide the first card
+    let deck = deck.trim_start_matches('\u{feff}');
     for (number, text) in deck.lines().enumerate() {
         let text = text.trim();
         let Some(name) = text.get(..2) else { continue };
@@ -273,6 +279,7 @@ pub fn import(deck: &str) -> Result<Imported, Error> {
                 .split(|c: char| c.is_whitespace() || c == ',')
                 .filter(|f| !f.is_empty())
                 .collect(),
+            rest,
             line: number + 1,
             name,
         };
@@ -336,6 +343,32 @@ mod tests {
         let unfed = OTHER_TOOL.replace("EX 0 2 1", "EX 0 9 1");
         assert!(import(&unfed).is_err());
         assert!(import(&OTHER_TOOL.replace("0.001", "x")).is_err());
+    }
+
+    #[test]
+    fn load_ranges_mean_what_nec_means() {
+        let loads = |card: &str| {
+            let deck = OTHER_TOOL.replace("LD 0 1 11 11 2 3e-6 0", card);
+            import(&deck).map(|got| got.antenna.loads.len())
+        };
+        assert_eq!(loads("LD 0 1 1 0 0 5e-6 0").unwrap(), 1);
+        assert_eq!(loads("LD 0 1 4 0 0 5e-6 0").unwrap(), 1);
+        assert_eq!(loads("LD 0 1 0 0 1 0 0").unwrap(), 21);
+        assert_eq!(loads("LD 0 1 3 5 1 0 0").unwrap(), 3);
+        assert!(loads("LD 0 9 0 0 50 0 0").is_err());
+        assert!(loads("LD 0 1 8 5 50 0 0").is_err());
+    }
+
+    #[test]
+    fn lines_byte_order_marks_and_commas_in_names() {
+        assert!(import(&OTHER_TOOL.replace("NE 0", "TL 1")).is_err());
+        let marked = format!(
+            "\u{feff}{}",
+            OTHER_TOOL.replace("CM inverted vee from elsewhere\nCE\n", "")
+        );
+        assert_eq!(import(&marked).unwrap().antenna.wires.len(), 2);
+        let named = OTHER_TOOL.replace("CM inverted vee from elsewhere", "CM vee, 20m, attic");
+        assert_eq!(import(&named).unwrap().antenna.name, "vee, 20m, attic");
     }
 
     #[test]
