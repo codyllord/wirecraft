@@ -12,3 +12,4 @@ path = "src/main.rs"
 clap = { version = "4", features = ["derive"] }
 model = { path = "../model" }
 nec = { path = "../nec" }
+rf = { path = "../rf" }

@@ -142,6 +142,9 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     });
     app.span = percent / 100.0;
     ui.separator();
+    // affects only the budget, so nothing needs solving again
+    app.station.show(ui, app.freq_mhz);
+    ui.separator();
     ui.label("Project file");
     ui.text_edit_singleline(&mut app.path);
     ui.horizontal(|ui| {

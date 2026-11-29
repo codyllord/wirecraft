@@ -1,10 +1,12 @@
 //! antenna-studio: desktop app. Usage: antenna-studio [project.toml]
 
 mod app;
+mod budget_view;
 mod form;
 mod polar;
 mod preview;
 mod results;
+mod station;
 mod worker;
 
 fn main() -> eframe::Result {

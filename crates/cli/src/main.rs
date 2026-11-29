@@ -26,11 +26,14 @@ enum Command {
         #[arg(long = "freq", required = true, value_name = "MHZ")]
         freqs: Vec<f64>,
     },
-    /// Impedance, SWR, efficiency and pattern peak, with a convergence check
+    /// Impedance, SWR, pattern peak and power budget, with a convergence check
     Run {
         file: PathBuf,
         #[arg(long = "freq", required = true, value_name = "MHZ")]
         freqs: Vec<f64>,
+        /// Transmitter power for the budget
+        #[arg(long, value_name = "WATTS", default_value_t = 100.0, value_parser = watts)]
+        power: f64,
     },
     /// Impedance and SWR across a frequency range
     Sweep {
@@ -52,13 +55,20 @@ enum Command {
     },
 }
 
+fn watts(text: &str) -> Result<f64, String> {
+    match text.parse::<f64>() {
+        Ok(w) if w.is_finite() && w > 0.0 => Ok(w),
+        _ => Err("power must be a positive number of watts".into()),
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let engine = cli.engine.unwrap_or_else(nec::default_engine);
     let out = &mut std::io::stdout().lock();
     let done = match cli.command {
         Command::Check { file, freqs } => commands::check(out, &engine, &file, &freqs),
-        Command::Run { file, freqs } => commands::run(out, &engine, &file, &freqs),
+        Command::Run { file, freqs, power } => commands::run(out, &engine, &file, &freqs, power),
         Command::Sweep {
             file,
             start,

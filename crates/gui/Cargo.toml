@@ -14,3 +14,4 @@ egui = "0.37"
 egui_plot = "0.38"
 model = { path = "../model" }
 nec = { path = "../nec" }
+rf = { path = "../rf" }

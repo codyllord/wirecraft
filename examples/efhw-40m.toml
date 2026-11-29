@@ -24,3 +24,8 @@ diameter_mm = 1.0
 wire = "radiator"
 at = 0.0
 impedance_ratio = 49.0
+# not given, so a guess is used: transformer_loss_db = 1.0
+
+[feedline]
+cable = "RG-8X"
+length_m = 15.0

@@ -291,6 +291,7 @@ impl Template {
             at,
             z0_ohm: 50.0,
             impedance_ratio,
+            transformer_loss_db: None,
         };
         Antenna {
             name: self.kind().label().into(),
@@ -299,6 +300,8 @@ impl Template {
             wires,
             feed,
             loads: Vec::new(),
+            feedline: None,
+            measured: None,
         }
     }
 }
