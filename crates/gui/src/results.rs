@@ -1,0 +1,199 @@
+//! Numbers on the right; wire preview, pattern cuts and SWR in the middle.
+
+use crate::app::App;
+use crate::polar::Polar;
+use crate::preview;
+use crate::worker::Analysis;
+use egui::{Color32, RichText, Ui};
+use egui_plot::{Line, Plot, PlotPoints, VLine};
+use model::Severity;
+use nec::FreqResult;
+
+const BAD: Color32 = Color32::from_rgb(230, 80, 70);
+const CARE: Color32 = Color32::from_rgb(220, 170, 40);
+/// Space kept for the SWR plot.
+const SWR_HEIGHT: f32 = 250.0;
+/// SWR above this is drawn at the top edge.
+const SWR_CEILING: f64 = 10.0;
+
+fn row(ui: &mut Ui, label: &str, value: String, trusted: bool) {
+    ui.label(label);
+    let text = RichText::new(value).monospace();
+    ui.label(if trusted { text } else { text.color(CARE) });
+    ui.end_row();
+}
+
+fn table(ui: &mut Ui, analysis: &Analysis, reference_ohm: f64, grounded: bool) {
+    let c = &analysis.convergence;
+    let (r, z_ok, p_ok) = (&c.fine, c.impedance_ok(), c.pattern_ok());
+    egui::Grid::new("numbers").num_columns(2).show(ui, |ui| {
+        let z = format!("{:.1} {:+.1}j Ω", r.feed.r_ohm, r.feed.x_ohm);
+        row(ui, "Feed impedance", z, z_ok);
+        let swr = format!("{:.2} at {reference_ohm:.0} Ω", r.feed.swr(reference_ohm));
+        row(ui, "SWR", swr, z_ok);
+        if let Some(losses) = r.losses() {
+            let percent = |v: f64| format!("{:.1} %", 100.0 * v);
+            row(ui, "Lost in wire, loads", percent(losses.conductors), p_ok);
+            if grounded {
+                row(ui, "Lost in ground", percent(losses.ground), p_ok);
+            }
+            row(ui, "Reaches far field", percent(losses.far_field), p_ok);
+        }
+        if let Some(p) = r.peak() {
+            row(ui, "Peak gain", format!("{:+.2} dBi", p.gain_dbi), p_ok);
+            row(
+                ui,
+                "at elevation",
+                format!("{:.0}°", 90.0 - p.theta_deg),
+                p_ok,
+            );
+            row(ui, "at azimuth", format!("{:.0}°", p.phi_deg % 360.0), p_ok);
+        }
+    });
+    if !z_ok {
+        let moved = 100.0 * c.impedance_change();
+        let why =
+            format!("Impedance and SWR moved {moved:.0}% on a finer mesh: do not rely on them.");
+        ui.colored_label(CARE, why);
+    }
+    if !p_ok {
+        ui.colored_label(CARE, "Pattern figures have not converged either.");
+    }
+    if (analysis.gain_test - 1.0).abs() > 0.05 {
+        let why = format!(
+            "Average gain test {:.3}: model is suspect.",
+            analysis.gain_test
+        );
+        ui.colored_label(BAD, why);
+    }
+    ui.add_space(8.0);
+    ui.weak("Feedline, transformer and tuner losses are not included yet.");
+}
+
+pub fn numbers(app: &mut App, ui: &mut Ui) {
+    ui.heading("Results");
+    if app.worker_dead {
+        ui.colored_label(BAD, "The solver thread has stopped. Restart the app.");
+        return;
+    }
+    let Some(outcome) = &app.outcome else {
+        ui.spinner();
+        return;
+    };
+    if outcome.serial != app.wanted {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label("computing, values below are old");
+        });
+    }
+    for issue in &outcome.issues {
+        let colour = match issue.severity {
+            Severity::Error => BAD,
+            Severity::Warning => CARE,
+        };
+        ui.colored_label(colour, issue.to_string());
+    }
+    match &outcome.analysis {
+        Ok(analysis) => {
+            let solved = &outcome.job.antenna;
+            let reference = solved.feed.reference_ohm();
+            table(ui, analysis, reference, solved.is_grounded());
+        }
+        Err(e) => {
+            ui.colored_label(BAD, e);
+        }
+    }
+}
+
+fn patterns(ui: &mut Ui, r: &FreqResult, grounded: bool) {
+    let Some(peak) = r.peak() else { return };
+    // leave room below for the SWR plot
+    let tallest = ui.available_height() - SWR_HEIGHT - 40.0;
+    let size = (ui.available_width() / 2.0 - 8.0)
+        .min(tallest)
+        .clamp(180.0, 340.0);
+    let azimuth = r.azimuth_cut(peak.theta_deg);
+    let mut elevation = r.elevation_cut(peak.phi_deg);
+    // in free space the cut is a full circle (-90..270): join its ends
+    if let Some(&first) = elevation.first().filter(|_| !grounded) {
+        elevation.push(first);
+    }
+    ui.horizontal_top(|ui| {
+        ui.vertical(|ui| {
+            ui.label(format!(
+                "Azimuth at {:.0}° elevation",
+                90.0 - peak.theta_deg
+            ));
+            let plot = Polar {
+                points: &azimuth,
+                max_dbi: peak.gain_dbi,
+                half: false,
+                labels: ["x", "y", "-x"],
+            };
+            plot.show(ui, size);
+        });
+        ui.vertical(|ui| {
+            ui.label(format!(
+                "Elevation through azimuth {:.0}°",
+                peak.phi_deg % 360.0
+            ));
+            let plot = Polar {
+                points: &elevation,
+                max_dbi: peak.gain_dbi,
+                half: grounded,
+                labels: ["front", "up", "back"],
+            };
+            plot.show(ui, size);
+        });
+    });
+}
+
+fn swr_plot(ui: &mut Ui, sweep: &[FreqResult], reference_ohm: f64, freq_mhz: f64) {
+    let points: Vec<[f64; 2]> = sweep
+        .iter()
+        .map(|r| [r.freq_mhz, r.feed.swr(reference_ohm).min(SWR_CEILING)])
+        .collect();
+    let lowest = sweep
+        .iter()
+        .map(|r| (r.feed.swr(reference_ohm), r.freq_mhz))
+        .min_by(|a, b| a.0.total_cmp(&b.0));
+    if let Some((swr, at_mhz)) = lowest {
+        ui.label(format!("Lowest SWR in sweep: {swr:.2} at {at_mhz:.3} MHz"));
+    }
+    Plot::new("swr")
+        .height((ui.available_height() - 4.0).max(120.0))
+        .include_y(1.0)
+        .include_y(3.0)
+        .x_axis_label("MHz")
+        .y_axis_label("SWR")
+        .allow_scroll(false)
+        .show(ui, |plot| {
+            plot.line(Line::new("SWR", PlotPoints::from(points)));
+            plot.vline(VLine::new("frequency", freq_mhz));
+        });
+}
+
+pub fn plots(app: &mut App, ui: &mut Ui) {
+    let antenna = app.antenna();
+    preview::show(ui, &antenna, &mut app.view, ui.available_height() * 0.3);
+    let Some(outcome) = &app.outcome else { return };
+    let Ok(analysis) = &outcome.analysis else {
+        return;
+    };
+    let solved = &outcome.job.antenna;
+    ui.separator();
+    patterns(ui, &analysis.convergence.fine, solved.is_grounded());
+    ui.separator();
+    match &analysis.sweep {
+        Ok(sweep) => {
+            if !analysis.convergence.impedance_ok() {
+                ui.colored_label(CARE, "SWR curve: impedance not converged.");
+            }
+            let reference = solved.feed.reference_ohm();
+            swr_plot(ui, sweep, reference, outcome.job.freq_mhz);
+        }
+        Err(e) => {
+            ui.colored_label(BAD, format!("no sweep: {e}"));
+        }
+    }
+}

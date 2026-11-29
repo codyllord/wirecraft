@@ -11,7 +11,7 @@ subprocess (its C API returns only impedance and gain, not currents or power bud
 | `gui` | editor, 3D view, plots |
 | `cli` | headless runs |
 
-Crates are split out when they are needed; `rf` and `gui` do not exist yet.
+Crates are split out when they are needed; `rf` does not exist yet. The GUI uses egui's painter; wgpu waits for phase 4.
 
 Efficiency is a loss budget: tuner/match, feedline (with SWR), balun/unun, coil and trap Q,
 wire conductor, ground. NEC covers coil and wire loss; ground loss comes from integrating the
@@ -21,7 +21,7 @@ far field; the rest is our own math.
 |---|---|---|
 | 0 spike | dipole and 40 m EFHW through the engine, checked against theory | S (done) |
 | 1 engine | `model`, `nec`, `cli`, golden tests, geometry validation | M (done) |
-| 2 first app | templates (dipole, vertical, EFHW, Yagi), form, wire preview, polar plots, SWR sweep | M |
+| 2 first app | templates (dipole, vertical, EFHW, Yagi), form, wire preview, polar plots, SWR sweep | M (done) |
 | 3 efficiency | loss waterfall, coax library, transformers, coils, match calculator, Smith chart | M |
 | 4 3D | pattern surface, current distribution, ground | M |
 | 5 editor | freeform wires, undo, `.nec` import/export | L |

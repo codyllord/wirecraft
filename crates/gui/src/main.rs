@@ -1,0 +1,28 @@
+//! antenna-studio: desktop app. Usage: antenna-studio [project.toml]
+
+mod app;
+mod form;
+mod polar;
+mod preview;
+mod results;
+mod worker;
+
+fn main() -> eframe::Result {
+    let file = std::env::args().nth(1);
+    if matches!(file.as_deref(), Some("-h" | "--help")) {
+        println!("usage: antenna-studio [project.toml]");
+        return Ok(());
+    }
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("antenna-studio")
+            .with_inner_size([1280.0, 820.0])
+            .with_min_inner_size([900.0, 600.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "antenna-studio",
+        options,
+        Box::new(|cc| Ok(Box::new(app::App::new(&cc.egui_ctx, file)))),
+    )
+}

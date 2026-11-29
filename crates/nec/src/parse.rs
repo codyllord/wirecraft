@@ -36,6 +36,14 @@ pub struct PatternPoint {
     pub gain_dbi: f64,
 }
 
+/// Shares of the input power. Network (transmission line) loss is not included yet.
+#[derive(Clone, Copy, Debug)]
+pub struct Losses {
+    pub conductors: f64,
+    pub ground: f64,
+    pub far_field: f64,
+}
+
 #[derive(Clone, Debug)]
 pub struct FreqResult {
     pub freq_mhz: f64,
@@ -52,6 +60,51 @@ impl FreqResult {
     pub fn far_field_fraction(&self) -> Option<f64> {
         self.average
             .map(|(gain, sr)| gain * sr / (4.0 * std::f64::consts::PI))
+    }
+
+    /// Where the input power goes. `None` without a pattern.
+    pub fn losses(&self) -> Option<Losses> {
+        let far_field = self.far_field_fraction()?;
+        let input = self.power.input_w;
+        Some(Losses {
+            conductors: self.power.structure_loss_w / input,
+            // whatever was radiated but did not reach the sky went into the ground
+            ground: (self.power.radiated_w / input - far_field).max(0.0),
+            far_field,
+        })
+    }
+
+    /// Gain around the compass at one zenith angle, as (azimuth, dBi) in degrees.
+    pub fn azimuth_cut(&self, theta_deg: f64) -> Vec<(f64, f64)> {
+        self.pattern
+            .iter()
+            .filter(|p| (p.theta_deg - theta_deg).abs() < 0.01)
+            .map(|p| (p.phi_deg, p.gain_dbi))
+            .collect()
+    }
+
+    /// Vertical slice through azimuth `phi_deg` and its opposite, as (angle, dBi): 0 is the
+    /// horizon towards `phi_deg`, 90 the zenith, 180 the horizon behind. Ordered by angle.
+    pub fn elevation_cut(&self, phi_deg: f64) -> Vec<(f64, f64)> {
+        let behind = (phi_deg + 180.0) % 360.0;
+        let at = |p: &PatternPoint, phi: f64| (p.phi_deg - phi).abs() < 0.01;
+        let mut cut: Vec<(f64, f64)> = self
+            .pattern
+            .iter()
+            .filter_map(|p| {
+                if at(p, phi_deg % 360.0) {
+                    Some((90.0 - p.theta_deg, p.gain_dbi))
+                } else if at(p, behind) {
+                    // the zenith and nadir are already in the forward half
+                    let angle = 90.0 + p.theta_deg;
+                    (p.theta_deg > 0.0 && p.theta_deg < 180.0).then_some((angle, p.gain_dbi))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        cut.sort_by(|a, b| a.0.total_cmp(&b.0));
+        cut
     }
 
     pub fn peak(&self) -> Option<PatternPoint> {
@@ -203,6 +256,18 @@ mod tests {
     #[test]
     fn parses_nec2c_listing() {
         check(include_str!("../testdata/dipole.nec2c.txt"));
+    }
+
+    #[test]
+    fn cuts_cover_the_circle() {
+        let r = &parse(include_str!("../testdata/dipole.necpp.txt")).unwrap()[1];
+        assert_eq!(r.azimuth_cut(45.0).len(), 25);
+        let elevation = r.elevation_cut(0.0);
+        assert_eq!(elevation.len(), 13);
+        assert_eq!((elevation[0].0, elevation[12].0), (0.0, 180.0));
+        let losses = r.losses().unwrap();
+        let total = losses.conductors + losses.ground + losses.far_field;
+        assert!((total - 1.0).abs() < 1e-3, "{total}");
     }
 
     #[test]
