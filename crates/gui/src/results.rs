@@ -1,12 +1,13 @@
 //! Numbers on the right; wire preview, pattern cuts and SWR in the middle.
 
 use crate::app::App;
+use crate::budget_view;
 use crate::polar::Polar;
 use crate::preview;
 use crate::worker::{Analysis, Job};
 use egui::{Color32, RichText, Ui};
-use egui_plot::{Line, Plot, PlotPoints, VLine};
-use model::Severity;
+use egui_plot::{Legend, Line, Plot, PlotPoints, VLine};
+use model::{Antenna, Severity};
 use nec::FreqResult;
 
 const BAD: Color32 = Color32::from_rgb(230, 80, 70);
@@ -23,7 +24,7 @@ fn row(ui: &mut Ui, label: &str, value: String, trusted: bool) {
     ui.end_row();
 }
 
-fn table(ui: &mut Ui, analysis: &Analysis, reference_ohm: f64, grounded: bool) {
+fn table(ui: &mut Ui, analysis: &Analysis, reference_ohm: f64) {
     let c = &analysis.convergence;
     let (r, z_ok, p_ok) = (&c.fine, c.impedance_ok(), c.pattern_ok());
     egui::Grid::new("numbers").num_columns(2).show(ui, |ui| {
@@ -31,14 +32,6 @@ fn table(ui: &mut Ui, analysis: &Analysis, reference_ohm: f64, grounded: bool) {
         row(ui, "Feed impedance", z, z_ok);
         let swr = format!("{:.2} at {reference_ohm:.0} Ω", r.feed.swr(reference_ohm));
         row(ui, "SWR", swr, z_ok);
-        if let Some(losses) = r.losses() {
-            let percent = |v: f64| format!("{:.1} %", 100.0 * v);
-            row(ui, "Lost in wire, loads", percent(losses.conductors), p_ok);
-            if grounded {
-                row(ui, "Lost in ground", percent(losses.ground), p_ok);
-            }
-            row(ui, "Reaches far field", percent(losses.far_field), p_ok);
-        }
         if let Some(p) = r.peak() {
             row(ui, "Peak gain", format!("{:+.2} dBi", p.gain_dbi), p_ok);
             row(
@@ -66,8 +59,6 @@ fn table(ui: &mut Ui, analysis: &Analysis, reference_ohm: f64, grounded: bool) {
         );
         ui.colored_label(BAD, why);
     }
-    ui.add_space(8.0);
-    ui.weak("Feedline, transformer and tuner losses are not included yet.");
 }
 
 pub fn numbers(app: &mut App, ui: &mut Ui) {
@@ -95,9 +86,12 @@ pub fn numbers(app: &mut App, ui: &mut Ui) {
     }
     match &outcome.analysis {
         Ok(analysis) => {
-            let solved = &outcome.job.antenna;
-            let reference = solved.feed.reference_ohm();
-            table(ui, analysis, reference, solved.is_grounded());
+            // the station may have been edited since: it is applied afresh
+            let mut solved = outcome.job.antenna.clone();
+            app.station.apply(&mut solved);
+            table(ui, analysis, solved.feed.reference_ohm());
+            ui.separator();
+            budget_view::show(ui, &solved, analysis, app.station.power_w);
         }
         Err(e) => {
             ui.colored_label(BAD, e);
@@ -144,18 +138,29 @@ fn patterns(ui: &mut Ui, r: &FreqResult, grounded: bool) {
     });
 }
 
-fn swr_plot(ui: &mut Ui, sweep: &[FreqResult], reference_ohm: f64, job: &Job) {
+fn swr_plot(ui: &mut Ui, sweep: &[FreqResult], antenna: &Antenna, job: &Job) {
+    let reference_ohm = antenna.feed.reference_ohm();
     let freq_mhz = job.freq_mhz;
     let points: Vec<[f64; 2]> = sweep
         .iter()
         .map(|r| [r.freq_mhz, r.feed.swr(reference_ohm).min(SWR_CEILING)])
+        .collect();
+    let at_radio: Vec<[f64; 2]> = sweep
+        .iter()
+        .filter_map(|r| {
+            let z = rf::Complex64::new(r.feed.r_ohm, r.feed.x_ohm);
+            let swr = rf::swr_at_radio(antenna, r.freq_mhz, z)?;
+            Some([r.freq_mhz, swr.min(SWR_CEILING)])
+        })
         .collect();
     let lowest = sweep
         .iter()
         .map(|r| (r.feed.swr(reference_ohm), r.freq_mhz))
         .min_by(|a, b| a.0.total_cmp(&b.0));
     if let Some((swr, at_mhz)) = lowest {
-        ui.label(format!("Lowest SWR in sweep: {swr:.2} at {at_mhz:.3} MHz"));
+        ui.label(format!(
+            "Lowest SWR at the antenna: {swr:.2} at {at_mhz:.3} MHz"
+        ));
     }
     // a new range gets a new id, so an old zoom cannot hide the curve
     Plot::new(("swr", freq_mhz.to_bits(), job.span.to_bits()))
@@ -165,8 +170,18 @@ fn swr_plot(ui: &mut Ui, sweep: &[FreqResult], reference_ohm: f64, job: &Job) {
         .x_axis_label("MHz")
         .y_axis_label("SWR")
         .allow_scroll(false)
+        .legend(Legend::default())
         .show(ui, |plot| {
-            plot.line(Line::new("SWR", PlotPoints::from(points)));
+            plot.line(Line::new(
+                "at the antenna (simulated)",
+                PlotPoints::from(points),
+            ));
+            if !at_radio.is_empty() {
+                plot.line(Line::new(
+                    "at the radio (simulated)",
+                    PlotPoints::from(at_radio),
+                ));
+            }
             plot.vline(VLine::new("frequency", freq_mhz));
         });
 }
@@ -192,8 +207,9 @@ pub fn plots(app: &mut App, ui: &mut Ui) {
             if !analysis.convergence.impedance_ok() {
                 ui.colored_label(CARE, "SWR curve: impedance not converged.");
             }
-            let reference = solved.feed.reference_ohm();
-            swr_plot(ui, sweep, reference, &outcome.job);
+            let mut described = solved.clone();
+            app.station.apply(&mut described);
+            swr_plot(ui, sweep, &described, &outcome.job);
         }
         Err(e) => {
             ui.colored_label(BAD, format!("no sweep: {e}"));

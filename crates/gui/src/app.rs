@@ -1,5 +1,6 @@
 //! Application state, and the link between edits and the solver.
 
+use crate::station::Station;
 use crate::worker::{Job, Outcome, Worker};
 use crate::{form, preview, results};
 use model::{Antenna, Ground, Kind, Template};
@@ -18,6 +19,7 @@ pub struct App {
     pub ground: Ground,
     pub copper: bool,
     pub span: f64,
+    pub station: Station,
     pub path: String,
     pub file_note: String,
     pub view: preview::View,
@@ -37,6 +39,7 @@ impl App {
             ground: form::average_ground(),
             copper: true,
             span: 0.05,
+            station: Station::default(),
             path: "antenna.toml".into(),
             file_note: String::new(),
             view: preview::View::default(),
@@ -53,19 +56,25 @@ impl App {
         app
     }
 
-    /// The antenna as currently described.
+    /// The antenna as currently described, with the station as set in the form.
     pub fn antenna(&self) -> Antenna {
-        match &self.source {
+        let mut antenna = match &self.source {
             Source::Template(t) => {
                 let copper = self.copper.then_some(form::COPPER_S_M);
                 t.build(self.ground, copper)
             }
             Source::File(a) => a.clone(),
-        }
+        };
+        self.station.apply(&mut antenna);
+        antenna
     }
 
     pub fn use_template(&mut self, kind: Kind) {
-        self.source = Source::Template(Template::sized(kind, self.freq_mhz));
+        let template = Template::sized(kind, self.freq_mhz);
+        // the coax stays; the transformer belongs to the antenna
+        let built = template.build(self.ground, None);
+        self.station.use_transformer(&built);
+        self.source = Source::Template(template);
         self.file_note.clear();
     }
 
@@ -87,6 +96,7 @@ impl App {
         match read {
             Ok(antenna) => {
                 self.file_note = format!("opened {}", antenna.name);
+                self.station.load(&antenna);
                 self.source = Source::File(antenna);
                 true
             }

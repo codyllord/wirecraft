@@ -25,6 +25,12 @@ pub struct Antenna {
     pub feed: Feed,
     #[serde(rename = "load", default, skip_serializing_if = "Vec::is_empty")]
     pub loads: Vec<Load>,
+    /// Coax from the transmitter. The solver ignores it; the power budget does not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub feedline: Option<Feedline>,
+    /// A real-world impedance reading to use instead of the simulated one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub measured: Option<Measured>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -81,6 +87,9 @@ pub struct Feed {
     /// Ideal transformer between line and antenna, e.g. 49 for a 49:1.
     #[serde(default = "one")]
     pub impedance_ratio: f64,
+    /// Loss in that transformer. Left out, a guess is used when the ratio is not 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transformer_loss_db: Option<f64>,
 }
 
 impl Feed {
@@ -88,6 +97,51 @@ impl Feed {
     pub fn reference_ohm(&self) -> f64 {
         self.z0_ohm * self.impedance_ratio
     }
+}
+
+/// Assumed for a transformer whose loss is not given. A guess, not a measurement.
+pub const GUESSED_TRANSFORMER_LOSS_DB: f64 = 1.0;
+
+impl Feed {
+    pub fn has_transformer(&self) -> bool {
+        (self.impedance_ratio - 1.0).abs() > 1e-9
+    }
+
+    pub fn effective_transformer_loss_db(&self) -> f64 {
+        let guess = if self.has_transformer() {
+            GUESSED_TRANSFORMER_LOSS_DB
+        } else {
+            0.0
+        };
+        self.transformer_loss_db.unwrap_or(guess)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Feedline {
+    /// A name known to the `rf` crate, e.g. "RG-8X".
+    pub cable: String,
+    pub length_m: f64,
+}
+
+/// Which end of the coax a reading was taken at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MeasuredAt {
+    Radio,
+    /// The far end of the coax, where it meets the transformer or antenna.
+    Antenna,
+}
+
+/// An impedance from an analyser, e.g. a NanoVNA. Only used at its own frequency.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Measured {
+    pub r_ohm: f64,
+    pub x_ohm: f64,
+    pub freq_mhz: f64,
+    pub at: MeasuredAt,
 }
 
 fn fifty() -> f64 {
@@ -154,11 +208,16 @@ pub(crate) mod tests {
         assert!(!a.is_grounded());
         assert_eq!(a.feed.reference_ohm(), 50.0);
         assert_eq!(a.wires[0].radius_m(), 0.001);
+        assert_eq!(a.feed.effective_transformer_loss_db(), 0.0);
     }
 
     #[test]
     fn project_files_round_trip() {
-        let a = Antenna::from_toml(DIPOLE).unwrap();
+        let station = format!(
+            "{DIPOLE}\n[feedline]\ncable = \"RG-8X\"\nlength_m = 20.0\n\
+             [measured]\nr_ohm = 40.0\nx_ohm = -5.0\nfreq_mhz = 14.1\nat = \"radio\"\n"
+        );
+        let a = Antenna::from_toml(&station).unwrap();
         let again = Antenna::from_toml(&a.to_toml().unwrap()).unwrap();
         assert_eq!(format!("{a:?}"), format!("{again:?}"));
     }

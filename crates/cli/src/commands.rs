@@ -118,12 +118,50 @@ fn print_result(out: &mut impl Write, a: &Antenna, c: &Convergence) -> Done {
     Ok(())
 }
 
-pub fn run(out: &mut impl Write, engine: &Path, file: &Path, freqs: &[f64]) -> Done {
+fn print_budget(out: &mut impl Write, a: &Antenna, c: &Convergence, power_w: f64) -> Done {
+    let r = &c.fine;
+    let losses = r.losses().ok_or("no average gain in the engine listing")?;
+    let simulated = rf::Complex64::new(r.feed.r_ohm, r.feed.x_ohm);
+    let shares = rf::Shares {
+        conductors: losses.conductors,
+        ground: losses.ground,
+        far_field: losses.far_field,
+    };
+    let p = rf::predict(a, r.freq_mhz, simulated, shares, power_w)?;
+    let b = &p.budget;
+    // coax loss depends on the impedance at its far end
+    let shaky = a.feedline.is_some() && !p.used_measurement && !c.impedance_ok();
+    let flag = if shaky {
+        "  ** rests on an unconverged impedance **"
+    } else {
+        ""
+    };
+    writeln!(out, "  power budget for {power_w} W{flag}")?;
+    for stage in &b.losses {
+        writeln!(out, "    {:<15} {:7.2} W lost", stage.name, stage.watts)?;
+    }
+    writeln!(out, "    {:<15} {:7.2} W", "far field", b.far_field_w)?;
+    if a.feedline.is_some() {
+        writeln!(
+            out,
+            "  at the radio    {:.1} {:+.1}j ohm, SWR {:.2}{flag}",
+            b.at_radio.re, b.at_radio.im, b.swr_at_radio
+        )?;
+    }
+    for note in &p.notes {
+        writeln!(out, "  note: {note}")?;
+    }
+    Ok(())
+}
+
+pub fn run(out: &mut impl Write, engine: &Path, file: &Path, freqs: &[f64], power_w: f64) -> Done {
     let a = load(file)?;
     writeln!(out, "{}", a.name)?;
     for &freq in freqs {
         report_issues(&a, &Mesh::new(&a, freq), freq)?;
-        print_result(out, &a, &nec::converge(engine, &a, freq)?)?;
+        let convergence = nec::converge(engine, &a, freq)?;
+        print_result(out, &a, &convergence)?;
+        print_budget(out, &a, &convergence, power_w)?;
     }
     Ok(())
 }

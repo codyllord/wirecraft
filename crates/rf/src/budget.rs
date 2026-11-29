@@ -1,0 +1,194 @@
+//! Where each watt from the transmitter ends up.
+//!
+//! The transmitter is taken to deliver the full power into the coax (a tuner, or a rig that
+//! does not fold back), so mismatch only costs what it adds to line loss. Tuner loss is not
+//! modelled yet. The transformer is an ideal ratio plus a fixed loss.
+
+use crate::{swr, Cable, Line};
+use num_complex::Complex64;
+
+const COAX_OHM: f64 = 50.0;
+
+/// Which end of the coax an impedance was measured at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    Radio,
+    /// Where the coax meets the transformer (or the antenna).
+    Antenna,
+}
+
+/// Shares of the power entering the antenna, as the solver gives them.
+#[derive(Clone, Copy, Debug)]
+pub struct Shares {
+    pub conductors: f64,
+    pub ground: f64,
+    pub far_field: f64,
+}
+
+pub struct Inputs {
+    pub power_w: f64,
+    pub freq_mhz: f64,
+    /// Simulated impedance at the antenna's own feed point.
+    pub antenna: Complex64,
+    /// Transformer impedance ratio, 1 for none.
+    pub ratio: f64,
+    pub transformer_loss_db: f64,
+    pub coax: Option<(&'static Cable, f64)>,
+    /// Takes the place of the simulated impedance when given.
+    pub measured: Option<(Complex64, End)>,
+    pub shares: Shares,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Stage {
+    pub name: &'static str,
+    pub watts: f64,
+}
+
+#[derive(Debug)]
+pub struct Budget {
+    /// Power lost at each step, transmitter first.
+    pub losses: Vec<Stage>,
+    pub far_field_w: f64,
+    /// What the coax is terminated in.
+    pub load: Complex64,
+    pub swr_at_antenna: f64,
+    pub at_radio: Complex64,
+    pub swr_at_radio: f64,
+    pub coax_matched_loss_db: f64,
+}
+
+fn line_for(inputs: &Inputs) -> Option<Line> {
+    inputs.coax.map(|(cable, length_m)| {
+        let loss = cable.matched_loss_db(length_m, inputs.freq_mhz);
+        Line::new(
+            COAX_OHM,
+            loss,
+            length_m,
+            cable.velocity_factor,
+            inputs.freq_mhz,
+        )
+    })
+}
+
+/// The impedance on the far end of the coax, from measurement if there is one.
+fn coax_load(inputs: &Inputs, line: Option<Line>) -> Result<Complex64, String> {
+    let load = match inputs.measured {
+        None => inputs.antenna / inputs.ratio,
+        Some((z, End::Antenna)) => z,
+        Some((z, End::Radio)) => line.map_or(z, |l| l.load_from_input(z)),
+    };
+    if !(load.re > 0.0 && load.is_finite()) {
+        return Err(
+            "the measured impedance cannot come through this much coax: check the \
+                    reading, cable type and length"
+                .into(),
+        );
+    }
+    Ok(load)
+}
+
+pub fn budget(inputs: &Inputs) -> Result<Budget, String> {
+    if !(inputs.power_w > 0.0 && inputs.ratio > 0.0 && inputs.transformer_loss_db >= 0.0) {
+        return Err("power and ratio must be positive, losses not negative".into());
+    }
+    if inputs.coax.is_some_and(|(_, l)| l < 0.0 || !l.is_finite()) {
+        return Err("coax length cannot be negative".into());
+    }
+    let line = line_for(inputs);
+    let load = coax_load(inputs, line)?;
+    let at_radio = line.map_or(load, |l| l.input_impedance(load));
+    let mut left = inputs.power_w;
+    let mut losses = Vec::new();
+    let mut take = |name, watts: f64, left: &mut f64| {
+        losses.push(Stage { name, watts });
+        *left -= watts;
+    };
+    let reaching_load = line.map_or(1.0, |l| l.delivered_fraction(load));
+    take("Coax", left * (1.0 - reaching_load), &mut left);
+    let through = 10f64.powf(-inputs.transformer_loss_db / 10.0);
+    take("Transformer", left * (1.0 - through), &mut left);
+    let into_antenna = left;
+    let shares = inputs.shares;
+    take(
+        "Wire and loads",
+        into_antenna * shares.conductors,
+        &mut left,
+    );
+    take("Ground", into_antenna * shares.ground, &mut left);
+    Ok(Budget {
+        losses,
+        far_field_w: into_antenna * shares.far_field,
+        load,
+        swr_at_antenna: swr(load, COAX_OHM),
+        at_radio,
+        swr_at_radio: swr(at_radio, COAX_OHM),
+        coax_matched_loss_db: inputs.coax.map_or(0.0, |(c, length)| {
+            c.matched_loss_db(length, inputs.freq_mhz)
+        }),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cable;
+
+    fn inputs() -> Inputs {
+        Inputs {
+            power_w: 100.0,
+            freq_mhz: 14.1,
+            antenna: Complex64::new(2450.0, 0.0),
+            ratio: 49.0,
+            transformer_loss_db: 1.0,
+            coax: Some((cable("RG-8X").unwrap(), 20.0)),
+            measured: None,
+            shares: Shares {
+                conductors: 0.04,
+                ground: 0.54,
+                far_field: 0.42,
+            },
+        }
+    }
+
+    #[test]
+    fn every_watt_is_accounted_for() {
+        let b = budget(&inputs()).unwrap();
+        let lost: f64 = b.losses.iter().map(|s| s.watts).sum();
+        assert!((lost + b.far_field_w - 100.0).abs() < 1e-9);
+        assert!((b.swr_at_antenna - 1.0).abs() < 1e-9);
+        assert!(b.losses[0].watts > 0.0 && b.losses[1].watts > 0.0);
+    }
+
+    #[test]
+    fn nothing_in_the_way_leaves_only_the_antenna() {
+        let mut i = inputs();
+        i.coax = None;
+        i.transformer_loss_db = 0.0;
+        let b = budget(&i).unwrap();
+        assert_eq!((b.losses[0].watts, b.losses[1].watts), (0.0, 0.0));
+        assert!((b.far_field_w - 42.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_reading_at_either_end_gives_the_same_budget() {
+        let mut i = inputs();
+        i.measured = Some((Complex64::new(120.0, -40.0), End::Antenna));
+        let near = budget(&i).unwrap();
+        i.measured = Some((near.at_radio, End::Radio));
+        let far = budget(&i).unwrap();
+        assert!((near.far_field_w - far.far_field_w).abs() < 1e-6);
+        assert!(near.swr_at_radio < near.swr_at_antenna, "loss flatters SWR");
+    }
+
+    #[test]
+    fn impossible_readings_are_refused() {
+        let mut i = inputs();
+        // an open circuit cannot be seen through a lossy line
+        i.measured = Some((Complex64::new(5000.0, 0.0), End::Radio));
+        assert!(budget(&i).is_err());
+        let mut i = inputs();
+        i.power_w = 0.0;
+        assert!(budget(&i).is_err());
+    }
+}

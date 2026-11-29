@@ -1,6 +1,6 @@
 # antenna-studio: design ham antennas, view their patterns, account for every lost watt
 
-Runs on: a Linux desktop, by hand. No service, cron or port. Status: phase 2 (first desktop app, plus the command line).
+Runs on: a Linux desktop, by hand. No service, cron or port. Status: phase 3a (desktop app and command line, with a power budget).
 Deploy: none; `cargo run` from this checkout.
 Config & secrets: no secrets. `ANTENNA_NEC_ENGINE` overrides the engine path,
 `ANTENNA_NECPP_PREFIX` the install prefix used by the build script (set both together).
@@ -13,14 +13,15 @@ Operate:
 
 Layout: `crates/model` (antenna, project files, mesh, geometry rules), `crates/nec` (deck,
 engine subprocess, parser, convergence and average gain checks), `crates/cli` (the `antenna`
-command), `crates/gui` (the `antenna-studio` app). Example project files are in `examples/`.
+command), `crates/rf` (coax, line math, power budget), `crates/gui` (the `antenna-studio` app). Example project files are in `examples/`.
 Plan: [docs/plan.md](docs/plan.md). Findings: [docs/phase0.md](docs/phase0.md).
 
 ## Project files
 
 TOML, metres, z is height. `[ground]` (`free`, `perfect` or `real`), one or more `[[wire]]`
 (name, start, end, diameter_mm, optional segments), one `[feed]` (wire, `at` 0..1, z0_ohm,
-impedance_ratio) and optional `[[load]]` series R-L-C (wire, `at`, r_ohm, l_uh, c_pf).
+impedance_ratio, transformer_loss_db), optional `[feedline]` (cable, length_m), optional
+`[measured]` (r_ohm, x_ohm, freq_mhz, at = "radio" or "antenna") and optional `[[load]]` series R-L-C (wire, `at`, r_ohm, l_uh, c_pf).
 Wires connect only where their ends coincide.
 
 ## Reading the output
@@ -37,3 +38,15 @@ not optimised designs. A project opened from a file is shown and solved but not 
 Save never overwrites an existing file. Pattern cuts go through the strongest direction.
 The 3D view turns by dragging, zooms on the antenna with the wheel, pans with a right-drag, and its lower edge can be dragged; "Close up" frames the wires alone. A Yagi's
 boom is drawn for orientation only; it is not part of the simulation.
+
+## The power budget
+
+Transmitter power, less coax loss (including what standing waves add), less transformer loss,
+gives the power into the antenna; the solver splits that into wire and loads, ground and far
+field. Cables: RG-58, RG-8X, RG-213, LMR-240, LMR-400, from datasheet tables (`crates/rf`).
+
+Assumptions to keep in mind:
+- The transmitter delivers full power into the coax. Tuner loss is not modelled yet.
+- The transformer is an ideal ratio plus a fixed loss; 1 dB is assumed until you give one.
+- A measured impedance replaces the simulated one, only within 0.5% of its frequency.
+- The coax does not radiate: no common-mode current.
