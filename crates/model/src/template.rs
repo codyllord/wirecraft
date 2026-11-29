@@ -302,6 +302,7 @@ impl Template {
             loads: Vec::new(),
             feedline: None,
             measured: None,
+            tuner: None,
         }
     }
 }

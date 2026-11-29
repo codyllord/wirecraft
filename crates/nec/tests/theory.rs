@@ -89,6 +89,8 @@ fn a_lossy_coil_shows_up_in_the_power_budget() {
         r_ohm: 10.0,
         l_uh: 4.0,
         c_pf: 0.0,
+        parallel: false,
+        q: None,
     });
     let with = pattern(&a);
     assert!(with.power.structure_loss_w > 0.0 && without.power.structure_loss_w == 0.0);
@@ -96,6 +98,62 @@ fn a_lossy_coil_shows_up_in_the_power_budget() {
         with.feed.x_ohm > without.feed.x_ohm,
         "inductance adds reactance"
     );
+}
+
+#[test]
+fn a_trap_at_resonance_all_but_cuts_off_the_wire_beyond_it() {
+    // a three-quarter-wave dipole, trapped back to the length of a half wave
+    let mut a = dipole(0.75, 0.0, Ground::Free {});
+    let untrapped = pattern(&a).feed;
+    let inner = 0.4853 / 0.75;
+    for at in [0.5 - inner / 2.0, 0.5 + inner / 2.0] {
+        // 4.7 uH and 26.73 pF resonate at 14.2 MHz
+        a.loads.push(Load {
+            wire: "flat".into(),
+            at,
+            r_ohm: 0.0,
+            l_uh: 4.7,
+            c_pf: 26.73,
+            parallel: true,
+            q: Some(200.0),
+        });
+    }
+    let trapped = pattern(&a);
+    assert!(
+        trapped.feed.x_ohm.abs() < untrapped.x_ohm.abs() / 4.0,
+        "{:?} from {untrapped:?}",
+        trapped.feed
+    );
+    assert!(trapped.power.structure_loss_w > 0.0);
+}
+
+#[test]
+fn a_sweep_with_coil_q_matches_single_frequencies() {
+    let mut a = dipole(0.3, 0.0, Ground::Free {});
+    a.loads.push(Load {
+        wire: "flat".into(),
+        at: 0.25,
+        r_ohm: 0.0,
+        l_uh: 4.0,
+        c_pf: 0.0,
+        parallel: false,
+        q: Some(20.0),
+    });
+    let mesh = Mesh::new(&a, 28.4);
+    let at = |sweep| solve(&default_engine(), &a, &mesh, sweep, Request::Impedance).unwrap();
+    let swept = at(Sweep {
+        start_mhz: 7.1,
+        step_mhz: 21.3,
+        count: 2,
+    });
+    for r in swept {
+        let alone = at(Sweep::single(r.freq_mhz)).remove(0);
+        assert!(
+            (r.feed.r_ohm - alone.feed.r_ohm).abs() < 1e-6,
+            "{}",
+            r.freq_mhz
+        );
+    }
 }
 
 #[test]

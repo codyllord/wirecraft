@@ -3,10 +3,13 @@
 mod app;
 mod budget_view;
 mod form;
+mod loads;
 mod polar;
 mod preview;
 mod results;
+mod smith;
 mod station;
+mod sweep_view;
 mod worker;
 
 fn main() -> eframe::Result {

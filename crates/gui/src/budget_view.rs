@@ -41,12 +41,29 @@ pub fn show(ui: &mut Ui, a: &Antenna, analysis: &Analysis, power_w: f64) {
         bar(ui, stage.name, stage.watts, power_w, LOST);
     }
     bar(ui, "Far field", b.far_field_w, power_w, RADIATED);
+    if let Some(network) = &b.network {
+        let left = rf::swr(network.input, 50.0);
+        ui.label(format!("After the tuner: SWR {left:.2}"));
+        if network.elements.is_empty() {
+            ui.label("No tuner components needed: already matched.");
+        } else {
+            ui.label("Tuner settings, load side first:");
+        }
+        for e in &network.elements {
+            let place = if e.series { "series" } else { "shunt" };
+            let part = match e.part {
+                rf::Part::InductorUh(v) => format!("{v:.2} µH"),
+                rf::Part::CapacitorPf(v) => format!("{v:.0} pF"),
+            };
+            ui.monospace(format!("  {place:<6} {part}"));
+        }
+    }
     if !c.pattern_ok() {
         ui.colored_label(CARE, "Wire and ground figures have not converged.");
     }
     if a.feedline.is_some() {
         ui.label(format!(
-            "At the radio: {:.1} {:+.1}j Ω, SWR {:.2}",
+            "Radio end of coax: {:.1} {:+.1}j Ω, SWR {:.2}",
             b.at_radio.re, b.at_radio.im, b.swr_at_radio
         ));
     }

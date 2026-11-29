@@ -20,6 +20,16 @@ pub fn solve(
     sweep: Sweep,
     request: Request,
 ) -> Result<Vec<FreqResult>, Error> {
+    // a coil's Q gives a resistance that changes with frequency, but a deck holds one value:
+    // such antennas are solved a frequency at a time
+    if sweep.count > 1 && a.loads.iter().any(|l| l.q.is_some()) {
+        let mut results = Vec::new();
+        for i in 0..sweep.count {
+            let at = sweep.start_mhz + sweep.step_mhz * f64::from(i);
+            results.extend(solve(engine, a, mesh, Sweep::single(at), request)?);
+        }
+        return Ok(results);
+    }
     let results = run_points(engine, &deck(a, mesh, sweep, request)?, sweep.count)?;
     // an engine that dies part way leaves a listing that parses, just shorter
     if results.len() != sweep.count as usize {
@@ -91,7 +101,11 @@ pub fn converge(engine: &Path, a: &Antenna, freq_mhz: f64) -> Result<Convergence
 pub fn average_gain_test(engine: &Path, a: &Antenna, freq_mhz: f64) -> Result<f64, Error> {
     let mut lossless = a.clone();
     lossless.wire_conductivity_s_m = None;
-    lossless.loads.iter_mut().for_each(|l| l.r_ohm = 0.0);
+    // zero is "absent" to the solver, which in a trap means no loss path at all
+    lossless
+        .loads
+        .iter_mut()
+        .for_each(|l| (l.r_ohm, l.q) = (0.0, None));
     if lossless.is_grounded() {
         lossless.ground = Ground::Perfect {};
     }

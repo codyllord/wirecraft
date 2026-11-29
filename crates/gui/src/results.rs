@@ -4,18 +4,16 @@ use crate::app::App;
 use crate::budget_view;
 use crate::polar::Polar;
 use crate::preview;
-use crate::worker::{Analysis, Job};
+use crate::worker::Analysis;
+use crate::{smith, sweep_view};
 use egui::{Color32, RichText, Ui};
-use egui_plot::{Legend, Line, Plot, PlotPoints, VLine};
-use model::{Antenna, Severity};
+use model::Severity;
 use nec::FreqResult;
 
 const BAD: Color32 = Color32::from_rgb(230, 80, 70);
 const CARE: Color32 = Color32::from_rgb(220, 170, 40);
-/// Space kept for the SWR plot.
+/// Space kept for the SWR plot or Smith chart.
 const SWR_HEIGHT: f32 = 250.0;
-/// SWR above this is drawn at the top edge.
-const SWR_CEILING: f64 = 10.0;
 
 fn row(ui: &mut Ui, label: &str, value: String, trusted: bool) {
     ui.label(label);
@@ -142,54 +140,6 @@ fn patterns(ui: &mut Ui, r: &FreqResult, grounded: bool) {
     });
 }
 
-fn swr_plot(ui: &mut Ui, sweep: &[FreqResult], antenna: &Antenna, job: &Job) {
-    let reference_ohm = antenna.feed.reference_ohm();
-    let freq_mhz = job.freq_mhz;
-    let points: Vec<[f64; 2]> = sweep
-        .iter()
-        .map(|r| [r.freq_mhz, r.feed.swr(reference_ohm).min(SWR_CEILING)])
-        .collect();
-    let at_radio: Vec<[f64; 2]> = sweep
-        .iter()
-        .filter_map(|r| {
-            let z = rf::Complex64::new(r.feed.r_ohm, r.feed.x_ohm);
-            let swr = rf::swr_at_radio(antenna, r.freq_mhz, z)?;
-            Some([r.freq_mhz, swr.min(SWR_CEILING)])
-        })
-        .collect();
-    let lowest = sweep
-        .iter()
-        .map(|r| (r.feed.swr(reference_ohm), r.freq_mhz))
-        .min_by(|a, b| a.0.total_cmp(&b.0));
-    if let Some((swr, at_mhz)) = lowest {
-        ui.label(format!(
-            "Lowest SWR at the antenna: {swr:.2} at {at_mhz:.3} MHz"
-        ));
-    }
-    // a new range gets a new id, so an old zoom cannot hide the curve
-    Plot::new(("swr", freq_mhz.to_bits(), job.span.to_bits()))
-        .height((ui.available_height() - 4.0).max(120.0))
-        .include_y(1.0)
-        .include_y(3.0)
-        .x_axis_label("MHz")
-        .y_axis_label("SWR")
-        .allow_scroll(false)
-        .legend(Legend::default())
-        .show(ui, |plot| {
-            plot.line(Line::new(
-                "at the antenna (simulated)",
-                PlotPoints::from(points),
-            ));
-            if !at_radio.is_empty() {
-                plot.line(Line::new(
-                    "at the radio (simulated)",
-                    PlotPoints::from(at_radio),
-                ));
-            }
-            plot.vline(VLine::new("frequency", freq_mhz));
-        });
-}
-
 pub fn plots(app: &mut App, ui: &mut Ui) {
     let antenna = app.antenna();
     // its own resizable panel, so the view can be given as much room as wanted
@@ -206,17 +156,28 @@ pub fn plots(app: &mut App, ui: &mut Ui) {
     let solved = &outcome.job.antenna;
     patterns(ui, &analysis.convergence.fine, solved.is_grounded());
     ui.separator();
+    let mut described = solved.clone();
+    // a new station must not be laid over the previous antenna's sweep
+    if outcome.serial == app.wanted {
+        app.station.apply(&mut described);
+    }
+    ui.horizontal(|ui| {
+        ui.selectable_value(&mut app.show_smith, false, "SWR");
+        ui.selectable_value(&mut app.show_smith, true, "Smith chart");
+    });
     match &analysis.sweep {
         Ok(sweep) => {
             if !analysis.convergence.impedance_ok() {
-                ui.colored_label(CARE, "SWR curve: impedance not converged.");
+                ui.colored_label(
+                    CARE,
+                    "Impedance has not converged: treat this curve with care.",
+                );
             }
-            let mut described = solved.clone();
-            // a new station must not be laid over the previous antenna's sweep
-            if outcome.serial == app.wanted {
-                app.station.apply(&mut described);
+            if app.show_smith {
+                smith::show(ui, sweep, &described, outcome.job.freq_mhz);
+            } else {
+                sweep_view::show(ui, sweep, &described, &outcome.job);
             }
-            swr_plot(ui, sweep, &described, &outcome.job);
         }
         Err(e) => {
             ui.colored_label(BAD, format!("no sweep: {e}"));

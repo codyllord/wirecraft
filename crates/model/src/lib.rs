@@ -28,6 +28,9 @@ pub struct Antenna {
     /// Coax from the transmitter. The solver ignores it; the power budget does not.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub feedline: Option<Feedline>,
+    /// A matching network at the radio end of the coax.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tuner: Option<TunerSettings>,
     /// A real-world impedance reading to use instead of the simulated one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub measured: Option<Measured>,
@@ -117,6 +120,51 @@ impl Feed {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TunerKind {
+    L,
+    Pi,
+    T,
+}
+
+/// The Q defaults are typical guesses, not figures for any particular tuner.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TunerSettings {
+    pub kind: TunerKind,
+    #[serde(default = "inductor_q")]
+    pub inductor_q: f64,
+    #[serde(default = "capacitor_q")]
+    pub capacitor_q: f64,
+    /// Working Q of a pi or T network.
+    #[serde(default = "network_q")]
+    pub network_q: f64,
+}
+
+impl TunerSettings {
+    pub fn new(kind: TunerKind) -> Self {
+        TunerSettings {
+            kind,
+            inductor_q: inductor_q(),
+            capacitor_q: capacitor_q(),
+            network_q: network_q(),
+        }
+    }
+}
+
+fn inductor_q() -> f64 {
+    100.0
+}
+
+fn capacitor_q() -> f64 {
+    1000.0
+}
+
+fn network_q() -> f64 {
+    3.0
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Feedline {
@@ -152,7 +200,8 @@ fn one() -> f64 {
     1.0
 }
 
-/// A series R-L-C inserted in a wire: loading coil, resistor or capacitor. Zero means absent.
+/// Lumped parts inserted in a wire: loading coil, resistor, capacitor or trap. R, L and C are in
+/// series with each other unless `parallel`. Zero means absent.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Load {
@@ -164,6 +213,26 @@ pub struct Load {
     pub l_uh: f64,
     #[serde(default)]
     pub c_pf: f64,
+    /// R, L and C side by side, as in a trap.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub parallel: bool,
+    /// Quality factor of the coil. Its loss is worked out at the frequency being solved and
+    /// replaces `r_ohm`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub q: Option<f64>,
+}
+
+impl Load {
+    /// The resistance to give the solver at `freq_mhz`.
+    pub fn resistance_ohm(&self, freq_mhz: f64) -> f64 {
+        let reactance = std::f64::consts::TAU * freq_mhz * self.l_uh;
+        match self.q {
+            // in series with the coil it is X/Q; across a parallel circuit it is X*Q
+            Some(q) if self.l_uh > 0.0 && self.parallel => reactance * q,
+            Some(q) if self.l_uh > 0.0 => reactance / q,
+            _ => self.r_ohm,
+        }
+    }
 }
 
 impl Antenna {
@@ -220,6 +289,25 @@ pub(crate) mod tests {
         let a = Antenna::from_toml(&station).unwrap();
         let again = Antenna::from_toml(&a.to_toml().unwrap()).unwrap();
         assert_eq!(format!("{a:?}"), format!("{again:?}"));
+    }
+
+    #[test]
+    fn coil_q_becomes_a_resistance() {
+        let mut load = Load {
+            wire: "flat".into(),
+            at: 0.5,
+            r_ohm: 7.0,
+            l_uh: 10.0,
+            c_pf: 0.0,
+            parallel: false,
+            q: None,
+        };
+        assert_eq!(load.resistance_ohm(14.0), 7.0);
+        load.q = Some(200.0);
+        let x = std::f64::consts::TAU * 14.0 * 10.0;
+        assert!((load.resistance_ohm(14.0) - x / 200.0).abs() < 1e-9);
+        load.parallel = true;
+        assert!((load.resistance_ohm(14.0) - x * 200.0).abs() < 1e-6);
     }
 
     #[test]

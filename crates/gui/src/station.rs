@@ -1,7 +1,7 @@
 //! Transmitter, coax, transformer and analyser reading: everything between radio and antenna.
 
 use egui::{ComboBox, DragValue, Ui};
-use model::{Antenna, Feedline, Measured, MeasuredAt};
+use model::{Antenna, Feedline, Measured, MeasuredAt, TunerKind, TunerSettings};
 
 const NO_COAX: &str = "No coax";
 
@@ -12,6 +12,7 @@ pub struct Station {
     ratio: f64,
     /// `None` uses the guess.
     transformer_loss_db: Option<f64>,
+    tuner: Option<TunerSettings>,
     use_measured: bool,
     measured: Measured,
     /// A reading has been entered or loaded, so its frequency is a fact to keep.
@@ -26,6 +27,7 @@ impl Default for Station {
             length_m: 15.0,
             ratio: 1.0,
             transformer_loss_db: None,
+            tuner: None,
             use_measured: false,
             measured: Measured {
                 r_ohm: 50.0,
@@ -54,6 +56,7 @@ impl Station {
         if let Some(f) = &a.feedline {
             self.length_m = f.length_m;
         }
+        self.tuner = a.tuner;
         if let Some(m) = a.measured {
             (self.use_measured, self.measured) = (true, m);
             self.has_reading = true;
@@ -67,6 +70,7 @@ impl Station {
             cable: cable.clone(),
             length_m: self.length_m,
         });
+        a.tuner = self.tuner;
         a.measured = self.use_measured.then_some(self.measured);
     }
 
@@ -124,6 +128,43 @@ impl Station {
         }
     }
 
+    fn tuner(&mut self, ui: &mut Ui) {
+        let label = |kind: Option<TunerKind>| match kind {
+            None => "No tuner",
+            Some(TunerKind::L) => "L network tuner",
+            Some(TunerKind::Pi) => "Pi network tuner",
+            Some(TunerKind::T) => "T network tuner",
+        };
+        let current = self.tuner.map(|t| t.kind);
+        ComboBox::from_id_salt("tuner")
+            .selected_text(label(current))
+            .show_ui(ui, |ui| {
+                let kinds = [TunerKind::L, TunerKind::Pi, TunerKind::T];
+                for kind in std::iter::once(None).chain(kinds.map(Some)) {
+                    if ui.selectable_label(kind == current, label(kind)).clicked() {
+                        // keep any Q values already set when only the shape changes
+                        self.tuner = kind.map(|kind| TunerSettings {
+                            kind,
+                            ..self.tuner.unwrap_or_else(|| TunerSettings::new(kind))
+                        });
+                    }
+                }
+            });
+        let Some(t) = &mut self.tuner else { return };
+        number(ui, "Inductor Q", &mut t.inductor_q, 1.0, 5.0..=1000.0, "");
+        number(
+            ui,
+            "Capacitor Q",
+            &mut t.capacitor_q,
+            5.0,
+            50.0..=10_000.0,
+            "",
+        );
+        if t.kind != TunerKind::L {
+            number(ui, "Network Q", &mut t.network_q, 0.1, 0.5..=30.0, "");
+        }
+    }
+
     fn reading(&mut self, ui: &mut Ui, freq_mhz: f64) {
         let toggled = ui
             .checkbox(&mut self.use_measured, "Use a measured impedance")
@@ -159,6 +200,7 @@ impl Station {
         );
         self.coax(ui);
         self.transformer(ui);
+        self.tuner(ui);
         self.reading(ui, freq_mhz);
     }
 }
@@ -191,6 +233,7 @@ mod tests {
     fn what_is_loaded_is_what_is_applied() {
         let mut original = Template::sized(Kind::Efhw, 7.1).build(Ground::default(), None);
         original.feed.transformer_loss_db = Some(0.7);
+        original.tuner = Some(TunerSettings::new(TunerKind::T));
         original.feedline = Some(Feedline {
             cable: "RG-213".into(),
             length_m: 22.0,
