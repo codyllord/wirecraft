@@ -26,6 +26,7 @@ pub struct App {
     pub path: String,
     pub file_note: String,
     pub view: preview::View,
+    pub layers: preview::Layers,
     pub outcome: Option<Outcome>,
     /// Serial of the newest job submitted.
     pub wanted: u64,
@@ -48,6 +49,7 @@ impl App {
             path: "antenna.toml".into(),
             file_note: String::new(),
             view: preview::View::default(),
+            layers: preview::Layers::default(),
             outcome: None,
             wanted: 0,
             worker_dead: false,
