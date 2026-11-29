@@ -82,11 +82,13 @@ impl Template {
     pub fn sized(kind: Kind, freq_mhz: f64) -> Self {
         let wl = wavelength_m(freq_mhz);
         let in_wl = |fraction: f64| round_mm(fraction * wl);
-        // wire on HF, rod or tube on VHF and up; thin wire resonates about 3% longer
+        // wire on HF, rod or tube on VHF and up; thin wire resonates about 3% longer.
+        // At UHF the conductor has to shrink too, or segments cannot be short enough.
+        let slimmest = 3.0 * wl;
         let (diameter_mm, thin) = if freq_mhz < 50.0 {
             (2.0, 1.03)
         } else {
-            (6.0, 1.0)
+            (round_mm(f64::min(6.0, slimmest)), 1.0)
         };
         match kind {
             Kind::Dipole => Template::Dipole {
@@ -106,7 +108,7 @@ impl Template {
                 feed_height_m: in_wl(0.09),
                 far_height_m: in_wl(0.06),
                 counterpoise_m: in_wl(0.05),
-                diameter_mm: 1.0,
+                diameter_mm: round_mm(f64::min(1.0, slimmest)),
             },
             Kind::Yagi => Template::Yagi {
                 reflector_m: in_wl(0.495 * thin),
@@ -126,6 +128,20 @@ impl Template {
             Template::Vertical { .. } => Kind::Vertical,
             Template::Efhw { .. } => Kind::Efhw,
             Template::Yagi { .. } => Kind::Yagi,
+        }
+    }
+
+    /// Pull impossible values back to possible ones, so what is shown is what is built.
+    pub fn constrain(&mut self) {
+        if let Template::Efhw {
+            wire_m,
+            feed_height_m,
+            far_height_m,
+            ..
+        } = self
+        {
+            // the ends of a wire cannot be further apart than it is long
+            *far_height_m = far_height_m.clamp(*feed_height_m - *wire_m, *feed_height_m + *wire_m);
         }
     }
 
@@ -225,6 +241,7 @@ impl Template {
                 counterpoise_m,
                 diameter_mm: d,
             } => {
+                // constrain() keeps this from going negative beyond rounding
                 let run = (wire_m.powi(2) - (z - far_height_m).powi(2))
                     .max(0.0)
                     .sqrt();
@@ -265,7 +282,9 @@ impl Template {
             Kind::Vertical => (0.0, 1.0),
             Kind::Efhw => (0.0, 49.0),
         };
-        let wires = self.wires();
+        let mut possible = self.clone();
+        possible.constrain();
+        let wires = possible.wires();
         let feed = Feed {
             // every template lists its fed wire first
             wire: wires[0].name.clone(),
@@ -296,7 +315,7 @@ mod tests {
             conductivity_s_m: 0.005,
         };
         for kind in Kind::ALL {
-            for freq in [1.85, 7.1, 14.2, 28.5, 146.0, 435.0] {
+            for freq in [0.136, 1.85, 7.1, 14.2, 28.5, 146.0, 435.0, 1296.0, 3000.0] {
                 let a = Template::sized(kind, freq).build(ground, Some(5.8e7));
                 let bad: Vec<_> = check(&a, &Mesh::new(&a, freq), freq)
                     .into_iter()
@@ -305,6 +324,24 @@ mod tests {
                 assert!(bad.is_empty(), "{kind:?} at {freq}: {bad:?}");
             }
         }
+    }
+
+    #[test]
+    fn an_end_fed_wire_keeps_its_length() {
+        let mut t = Template::sized(Kind::Efhw, 7.1);
+        if let Template::Efhw {
+            wire_m,
+            feed_height_m,
+            far_height_m,
+            ..
+        } = &mut t
+        {
+            (*wire_m, *feed_height_m, *far_height_m) = (20.0, 3.0, 30.0);
+        }
+        let radiator = &t.build(Ground::default(), None).wires[0];
+        assert!((radiator.length_m() - 20.0).abs() < 1e-9);
+        t.constrain();
+        assert!(matches!(t, Template::Efhw { far_height_m, .. } if far_height_m == 23.0));
     }
 
     #[test]

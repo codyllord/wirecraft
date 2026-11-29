@@ -4,6 +4,8 @@ use crate::app::{App, Source};
 use egui::{ComboBox, DragValue, Ui};
 use model::{Field, Ground, Kind, Template};
 
+/// A half wave at the lowest frequency is about 1.5 km.
+const MAX_LENGTH_M: f64 = 100_000.0;
 pub const COPPER_S_M: f64 = 5.8e7;
 
 /// Name, permittivity and conductivity (S/m) of common soils.
@@ -68,7 +70,7 @@ fn dimensions(ui: &mut Ui, template: &mut Template) -> bool {
                 Field::Metres(label, v) => {
                     ui.label(label);
                     let speed = (*v * 0.002).max(0.001);
-                    let drag = DragValue::new(v).speed(speed).range(0.0..=1000.0);
+                    let drag = DragValue::new(v).speed(speed).range(0.0..=MAX_LENGTH_M);
                     ui.add(drag.suffix(" m").max_decimals(3)).changed()
                 }
                 Field::Millimetres(label, v) => {
@@ -121,6 +123,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         }
         ui.separator();
         changed |= dimensions(ui, t);
+        t.constrain();
         ui.separator();
         changed |= ground_picker(ui, &mut app.ground);
         changed |= ui

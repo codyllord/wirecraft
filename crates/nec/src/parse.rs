@@ -36,6 +36,11 @@ pub struct PatternPoint {
     pub gain_dbi: f64,
 }
 
+/// Gains this close to the maximum count as equal to it.
+const TIE_DB: f64 = 0.01;
+const STEEPEST_CUT_DEG: f64 = 70.0;
+const FALLBACK_ELEVATION_DEG: f64 = 30.0;
+
 /// Shares of the input power. Network (transmission line) loss is not included yet.
 #[derive(Clone, Copy, Debug)]
 pub struct Losses {
@@ -107,11 +112,39 @@ impl FreqResult {
         cut
     }
 
+    /// Strongest direction. Patterns often have whole circles of equal maxima (a dipole in
+    /// free space); of those, the one nearest the horizon is the useful answer.
     pub fn peak(&self) -> Option<PatternPoint> {
+        let max = self
+            .pattern
+            .iter()
+            .map(|p| p.gain_dbi)
+            .max_by(f64::total_cmp)?;
         self.pattern
             .iter()
             .copied()
-            .max_by(|a, b| a.gain_dbi.total_cmp(&b.gain_dbi))
+            .filter(|p| p.gain_dbi >= max - TIE_DB)
+            .min_by(|a, b| {
+                (a.theta_deg - 90.0)
+                    .abs()
+                    .total_cmp(&(b.theta_deg - 90.0).abs())
+            })
+    }
+
+    /// Where to slice the pattern: (zenith angle for the azimuth cut, azimuth for the
+    /// elevation cut). A cut taken almost overhead says nothing, so for those patterns the
+    /// slices go through the strongest direction at 30 degrees elevation instead.
+    pub fn cut_angles(&self) -> Option<(f64, f64)> {
+        let peak = self.peak()?;
+        if (90.0 - peak.theta_deg).abs() <= STEEPEST_CUT_DEG {
+            return Some((peak.theta_deg, peak.phi_deg));
+        }
+        let theta = 90.0 - FALLBACK_ELEVATION_DEG;
+        let (phi, _) = self
+            .azimuth_cut(theta)
+            .into_iter()
+            .max_by(|a, b| a.1.total_cmp(&b.1))?;
+        Some((theta, phi))
     }
 }
 
@@ -268,6 +301,33 @@ mod tests {
         let losses = r.losses().unwrap();
         let total = losses.conductors + losses.ground + losses.far_field;
         assert!((total - 1.0).abs() < 1e-3, "{total}");
+    }
+
+    fn result_with(points: &[(f64, f64, f64)]) -> FreqResult {
+        let mut r = parse(include_str!("../testdata/dipole.necpp.txt"))
+            .unwrap()
+            .remove(0);
+        r.pattern = points
+            .iter()
+            .map(|&(theta_deg, phi_deg, gain_dbi)| PatternPoint {
+                theta_deg,
+                phi_deg,
+                gain_dbi,
+            })
+            .collect();
+        r
+    }
+
+    #[test]
+    fn equal_maxima_resolve_towards_the_horizon() {
+        let r = result_with(&[(180.0, 0.0, 2.15), (90.0, 0.0, 2.15), (0.0, 0.0, 2.15)]);
+        assert_eq!(r.peak().unwrap().theta_deg, 90.0);
+    }
+
+    #[test]
+    fn overhead_peaks_are_not_cut_overhead() {
+        let r = result_with(&[(0.0, 0.0, 6.0), (60.0, 0.0, 1.0), (60.0, 90.0, 3.0)]);
+        assert_eq!(r.cut_angles(), Some((60.0, 90.0)));
     }
 
     #[test]

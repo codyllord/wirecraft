@@ -3,7 +3,7 @@
 use crate::app::App;
 use crate::polar::Polar;
 use crate::preview;
-use crate::worker::Analysis;
+use crate::worker::{Analysis, Job};
 use egui::{Color32, RichText, Ui};
 use egui_plot::{Line, Plot, PlotPoints, VLine};
 use model::Severity;
@@ -106,24 +106,23 @@ pub fn numbers(app: &mut App, ui: &mut Ui) {
 }
 
 fn patterns(ui: &mut Ui, r: &FreqResult, grounded: bool) {
-    let Some(peak) = r.peak() else { return };
+    let (Some(peak), Some((theta, phi))) = (r.peak(), r.cut_angles()) else {
+        return;
+    };
     // leave room below for the SWR plot
     let tallest = ui.available_height() - SWR_HEIGHT - 40.0;
     let size = (ui.available_width() / 2.0 - 8.0)
         .min(tallest)
         .clamp(180.0, 340.0);
-    let azimuth = r.azimuth_cut(peak.theta_deg);
-    let mut elevation = r.elevation_cut(peak.phi_deg);
+    let azimuth = r.azimuth_cut(theta);
+    let mut elevation = r.elevation_cut(phi);
     // in free space the cut is a full circle (-90..270): join its ends
     if let Some(&first) = elevation.first().filter(|_| !grounded) {
         elevation.push(first);
     }
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
-            ui.label(format!(
-                "Azimuth at {:.0}° elevation",
-                90.0 - peak.theta_deg
-            ));
+            ui.label(format!("Azimuth at {:.0}° elevation", 90.0 - theta));
             let plot = Polar {
                 points: &azimuth,
                 max_dbi: peak.gain_dbi,
@@ -133,10 +132,7 @@ fn patterns(ui: &mut Ui, r: &FreqResult, grounded: bool) {
             plot.show(ui, size);
         });
         ui.vertical(|ui| {
-            ui.label(format!(
-                "Elevation through azimuth {:.0}°",
-                peak.phi_deg % 360.0
-            ));
+            ui.label(format!("Elevation through azimuth {:.0}°", phi % 360.0));
             let plot = Polar {
                 points: &elevation,
                 max_dbi: peak.gain_dbi,
@@ -148,7 +144,8 @@ fn patterns(ui: &mut Ui, r: &FreqResult, grounded: bool) {
     });
 }
 
-fn swr_plot(ui: &mut Ui, sweep: &[FreqResult], reference_ohm: f64, freq_mhz: f64) {
+fn swr_plot(ui: &mut Ui, sweep: &[FreqResult], reference_ohm: f64, job: &Job) {
+    let freq_mhz = job.freq_mhz;
     let points: Vec<[f64; 2]> = sweep
         .iter()
         .map(|r| [r.freq_mhz, r.feed.swr(reference_ohm).min(SWR_CEILING)])
@@ -160,7 +157,8 @@ fn swr_plot(ui: &mut Ui, sweep: &[FreqResult], reference_ohm: f64, freq_mhz: f64
     if let Some((swr, at_mhz)) = lowest {
         ui.label(format!("Lowest SWR in sweep: {swr:.2} at {at_mhz:.3} MHz"));
     }
-    Plot::new("swr")
+    // a new range gets a new id, so an old zoom cannot hide the curve
+    Plot::new(("swr", freq_mhz.to_bits(), job.span.to_bits()))
         .height((ui.available_height() - 4.0).max(120.0))
         .include_y(1.0)
         .include_y(3.0)
@@ -190,7 +188,7 @@ pub fn plots(app: &mut App, ui: &mut Ui) {
                 ui.colored_label(CARE, "SWR curve: impedance not converged.");
             }
             let reference = solved.feed.reference_ohm();
-            swr_plot(ui, sweep, reference, outcome.job.freq_mhz);
+            swr_plot(ui, sweep, reference, &outcome.job);
         }
         Err(e) => {
             ui.colored_label(BAD, format!("no sweep: {e}"));

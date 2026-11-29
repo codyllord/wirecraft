@@ -85,7 +85,17 @@ impl Worker {
                 while let Ok(newer) = inbox.try_recv() {
                     job = newer;
                 }
-                if results.send(analyse(&engine, &job)).is_err() {
+                // a panic must still produce an answer, or the UI spins for ever
+                let outcome =
+                    std::panic::catch_unwind(|| analyse(&engine, &job)).unwrap_or_else(|_| {
+                        Outcome {
+                            serial: job.serial,
+                            job: job.clone(),
+                            issues: Vec::new(),
+                            analysis: Err("the solver crashed on this model".into()),
+                        }
+                    });
+                if results.send(outcome).is_err() {
                     break;
                 }
                 wake();
