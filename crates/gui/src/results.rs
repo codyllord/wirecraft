@@ -1,6 +1,6 @@
 //! Numbers on the right; wire preview, pattern cuts and SWR in the middle.
 
-use crate::app::App;
+use crate::app::{App, Source};
 use crate::budget_view;
 use crate::compare::Kept;
 use crate::polar::Polar;
@@ -193,6 +193,7 @@ pub fn plots(app: &mut App, ui: &mut Ui) {
         .as_ref()
         .filter(|o| o.serial == app.wanted)
         .and_then(|o| Some((&o.job.antenna, &o.analysis.as_ref().ok()?.convergence.fine)));
+    app.layers.highlight = matches!(app.source, Source::Custom(_)).then_some(app.editor.selected);
     let (view, layers) = (&mut app.view, &mut app.layers);
     if layers.large {
         preview::show(ui, &antenna, solved, view, layers);

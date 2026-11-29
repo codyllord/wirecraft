@@ -94,6 +94,17 @@ fn exit_codes() {
     assert_eq!(exit_code(&backwards), Some(2));
     let no_power = ["run", dipole, "--freq", "14", "--power", "0"];
     assert_eq!(exit_code(&no_power), Some(2));
+    // a deck we write can be read back
+    let deck = Command::new(env!("CARGO_BIN_EXE_antenna"))
+        .args(["deck", dipole, "--freq", "14.2"])
+        .output()
+        .unwrap()
+        .stdout;
+    let copy = std::env::temp_dir().join(format!("antenna-cli-{}.nec", std::process::id()));
+    std::fs::write(&copy, deck).unwrap();
+    let path = copy.to_str().unwrap();
+    assert_eq!(exit_code(&["run", path, "--freq", "14.2"]), Some(0));
+    std::fs::remove_file(&copy).unwrap();
     let engine = "--engine=/no/such/engine";
     assert_eq!(exit_code(&["run", dipole, "--freq", "14", engine]), Some(1));
 }

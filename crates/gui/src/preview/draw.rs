@@ -171,7 +171,12 @@ impl Pen<'_> {
         }
     }
 
-    fn wires(&self, a: &Antenna) {
+    fn wires(&self, a: &Antenna, highlight: Option<usize>) {
+        // a halo under the wire being edited
+        if let Some(w) = highlight.and_then(|i| a.wires.get(i)) {
+            let halo = Stroke::new(10.0, self.colours.text.gamma_multiply(0.5));
+            self.line(w.start, w.end, halo);
+        }
         for w in &a.wires {
             self.line(w.start, w.end, Stroke::new(3.0, WIRE));
         }
@@ -264,7 +269,7 @@ pub fn scene(
     if let Some(centres) = scene::boom(a) {
         pen.boom(&centres);
     }
-    pen.wires(a);
+    pen.wires(a, layers.highlight);
     if let Some((solved_antenna, r)) = solved.filter(|_| layers.current) {
         pen.currents(solved_antenna, &floor, r);
     }

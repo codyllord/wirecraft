@@ -4,11 +4,13 @@
 
 mod analyze;
 mod deck;
+mod import;
 mod parse;
 mod run;
 
 pub use analyze::{average_gain_test, converge, solve, Convergence};
 pub use deck::{deck, Request, Sweep};
+pub use import::{import, Imported};
 pub use parse::{parse, FreqResult, Impedance, Losses, PatternPoint, PowerBudget, SegmentCurrent};
 pub use run::{default_engine, run};
 

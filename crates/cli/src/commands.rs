@@ -15,7 +15,18 @@ const MAX_GAIN_TEST_ERROR: f64 = 0.05;
 
 fn load(file: &Path) -> Result<Antenna, Box<dyn Error>> {
     let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
-    let antenna = Antenna::from_toml(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+    let is_deck = file
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("nec"));
+    let antenna = if is_deck {
+        let got = nec::import(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+        for warning in &got.warnings {
+            eprintln!("{}: {warning}", file.display());
+        }
+        got.antenna
+    } else {
+        Antenna::from_toml(&text).map_err(|e| format!("{}: {e}", file.display()))?
+    };
     rf::check_station(&antenna).map_err(|e| format!("{}: {e}", file.display()))?;
     Ok(antenna)
 }

@@ -3,7 +3,11 @@
 mod app;
 mod budget_view;
 mod compare;
+mod edit;
+mod editor;
+mod files;
 mod form;
+mod history;
 mod loads;
 mod optimise;
 mod polar;
@@ -17,7 +21,7 @@ mod worker;
 fn main() -> eframe::Result {
     let file = std::env::args().nth(1);
     if matches!(file.as_deref(), Some("-h" | "--help")) {
-        println!("usage: antenna-studio [project.toml]");
+        println!("usage: antenna-studio [project.toml | deck.nec]");
         return Ok(());
     }
     let options = eframe::NativeOptions {
