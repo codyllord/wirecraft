@@ -11,7 +11,7 @@ pub use coax::{cable, Cable, CABLES};
 pub use line::Line;
 pub use matching::{design, Element, Network, Part, Topology, Tuner};
 pub use num_complex::Complex64;
-pub use station::{check_station, impedance_at_radio, predict, Prediction};
+pub use station::{check_station, impedance_at_radio, predict, reading_applies, Prediction};
 
 /// SWR of an impedance against a resistive reference.
 pub fn swr(z: Complex64, z0_ohm: f64) -> f64 {

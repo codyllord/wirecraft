@@ -7,6 +7,8 @@ use num_complex::Complex64;
 
 /// A reading counts for frequencies this close to the one it was taken at.
 const MEASUREMENT_REACH: f64 = 0.005;
+/// Leftover SWR after the tuner worth mentioning.
+const LEFTOVER_SWR: f64 = 1.5;
 /// Most transceivers start reducing power around here without a tuner.
 const FOLDBACK_SWR: f64 = 2.0;
 
@@ -16,6 +18,11 @@ pub struct Prediction {
     pub used_measurement: bool,
     /// What a reader should know before believing the numbers.
     pub notes: Vec<String>,
+}
+
+/// Whether an analyser reading may stand in for the simulation at `freq_mhz`.
+pub fn reading_applies(m: model::Measured, freq_mhz: f64) -> bool {
+    (m.freq_mhz - freq_mhz).abs() <= MEASUREMENT_REACH * freq_mhz
 }
 
 fn coax_of(a: &Antenna) -> Result<Option<(&'static Cable, f64)>, String> {
@@ -80,7 +87,7 @@ pub fn predict(
     let mut notes = Vec::new();
     let mut measured = None;
     if let Some(m) = a.measured {
-        if (m.freq_mhz - freq_mhz).abs() <= MEASUREMENT_REACH * freq_mhz {
+        if reading_applies(m, freq_mhz) {
             let end = match m.at {
                 MeasuredAt::Radio => End::Radio,
                 MeasuredAt::Antenna => End::Antenna,
@@ -128,7 +135,19 @@ pub fn predict(
         )),
         None => {}
         Some(network) => {
-            notes.push("tuner component Q values are typical guesses unless you set them".into());
+            if let Some(t) = a.tuner {
+                notes.push(format!(
+                    "tuner loss assumes inductor Q {:.0} and capacitor Q {:.0}",
+                    t.inductor_q, t.capacitor_q
+                ));
+            }
+            let left = crate::swr(network.input, 50.0);
+            if left > LEFTOVER_SWR {
+                notes.push(format!(
+                    "with lossy parts these settings leave SWR {left:.1}: expect to retune, \
+                     and more loss than shown"
+                ));
+            }
             if network.network_q_raised {
                 notes.push("tuner Q was raised: the chosen value cannot match this load".into());
             }

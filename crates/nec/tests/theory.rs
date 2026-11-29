@@ -128,6 +128,35 @@ fn a_trap_at_resonance_all_but_cuts_off_the_wire_beyond_it() {
 }
 
 #[test]
+fn a_sweep_with_coil_q_matches_single_frequencies() {
+    let mut a = dipole(0.3, 0.0, Ground::Free {});
+    a.loads.push(Load {
+        wire: "flat".into(),
+        at: 0.25,
+        r_ohm: 0.0,
+        l_uh: 4.0,
+        c_pf: 0.0,
+        parallel: false,
+        q: Some(20.0),
+    });
+    let mesh = Mesh::new(&a, 28.4);
+    let at = |sweep| solve(&default_engine(), &a, &mesh, sweep, Request::Impedance).unwrap();
+    let swept = at(Sweep {
+        start_mhz: 7.1,
+        step_mhz: 21.3,
+        count: 2,
+    });
+    for r in swept {
+        let alone = at(Sweep::single(r.freq_mhz)).remove(0);
+        assert!(
+            (r.feed.r_ohm - alone.feed.r_ohm).abs() < 1e-6,
+            "{}",
+            r.freq_mhz
+        );
+    }
+}
+
+#[test]
 fn engine_errors_are_reported() {
     // crossing wires, written by hand to get past our own validation
     let deck = "CE\nGW 1 11 -1 0 5 1 0 5 0.001\nGW 2 11 0 -1 5 0 1 5 0.001\nGE 0\n\

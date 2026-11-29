@@ -152,11 +152,13 @@ fn print_budget(out: &mut impl Write, a: &Antenna, c: &Convergence, power_w: f64
     }
     if let Some(network) = &b.network {
         let parts: Vec<String> = network.elements.iter().map(describe_element).collect();
-        writeln!(
-            out,
-            "  tuner           {} (load side first)",
-            parts.join(", ")
-        )?;
+        let settings = if parts.is_empty() {
+            "no components needed".into()
+        } else {
+            format!("{} (load side first)", parts.join(", "))
+        };
+        let left = rf::swr(network.input, 50.0);
+        writeln!(out, "  tuner           {settings}; SWR after it {left:.2}")?;
     }
     for note in &p.notes {
         writeln!(out, "  note: {note}")?;

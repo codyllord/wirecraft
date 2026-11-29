@@ -9,7 +9,7 @@ const START_FREQ_MHZ: f64 = 14.1;
 
 pub enum Source {
     Template(Template),
-    /// Opened from a project file; shown and solved, not edited.
+    /// Opened from a project file: wires and ground are fixed, loads and station editable.
     File(Box<Antenna>),
 }
 

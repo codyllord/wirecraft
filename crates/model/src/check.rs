@@ -91,6 +91,10 @@ fn check_description(a: &Antenna, mesh: &Mesh, out: &mut Issues) {
 fn check_values(a: &Antenna, out: &mut Issues) {
     let not_negative = |v: f64| v.is_finite() && v >= 0.0;
     for l in &a.loads {
+        // to the solver, an empty parallel circuit is a division by zero: every figure is NaN
+        if l.parallel && l.l_uh == 0.0 && l.c_pf == 0.0 && l.r_ohm == 0.0 {
+            out.error(format!("load on {:?}: a trap needs L, C or R", l.wire));
+        }
         if l.q.is_some_and(|q| !positive(q)) {
             out.error(format!("load on {:?}: Q must be positive", l.wire));
         }
@@ -243,6 +247,21 @@ mod tests {
             conductivity_s_m: -0.005,
         };
         assert!(has(&issues(&a, 14.2), Severity::Error, "conductivity"));
+    }
+
+    #[test]
+    fn an_empty_trap_is_an_error() {
+        let mut a = dipole();
+        a.loads.push(crate::Load {
+            wire: "flat".into(),
+            at: 0.25,
+            r_ohm: 0.0,
+            l_uh: 0.0,
+            c_pf: 0.0,
+            parallel: true,
+            q: Some(200.0),
+        });
+        assert!(has(&issues(&a, 14.2), Severity::Error, "trap needs"));
     }
 
     #[test]

@@ -71,7 +71,8 @@ fn edit(ui: &mut Ui, a: &Antenna, load: &mut Load) -> bool {
         .range(0.0..=10_000.0)
         .suffix(" µH");
     changed |= row(ui, "L", inductance);
-    if load.parallel || load.c_pf > 0.0 {
+    // always there, or a capacitor dragged to zero could not be brought back
+    {
         let capacitance = DragValue::new(&mut load.c_pf)
             .speed(0.2)
             .range(0.0..=100_000.0)
@@ -80,7 +81,9 @@ fn edit(ui: &mut Ui, a: &Antenna, load: &mut Load) -> bool {
     }
     if let Some(q) = &mut load.q {
         changed |= row(ui, "Coil Q", DragValue::new(q).range(5.0..=2000.0));
-    } else {
+    }
+    // Q only sets the resistance when there is a coil for it to belong to
+    if load.q.is_none() || load.l_uh == 0.0 {
         let resistance = DragValue::new(&mut load.r_ohm)
             .speed(0.5)
             .range(0.0..=100_000.0)

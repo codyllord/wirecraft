@@ -99,7 +99,7 @@ pub fn deck(a: &Antenna, mesh: &Mesh, sweep: Sweep, request: Request) -> Result<
     validate(a, mesh, sweep, request)?;
     let mut d = String::from("CM antenna-studio\nCE\n");
     geometry_cards(&mut d, a, mesh);
-    // one resistance serves a whole sweep: take it at the middle
+    // solve() gives a sweep with coil Q one deck per frequency; a hand-made deck gets the middle
     load_cards(&mut d, a, mesh, (sweep.start_mhz + sweep.stop_mhz()) / 2.0);
     match a.ground {
         Ground::Free {} => {}

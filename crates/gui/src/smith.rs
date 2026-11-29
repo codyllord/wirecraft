@@ -124,20 +124,28 @@ pub fn show(ui: &mut Ui, sweep: &[FreqResult], a: &Antenna, freq_mhz: f64) {
         })
         .collect();
     trace(&painter, &chart, &antenna, freq_mhz, ANTENNA);
-    let mut key = vec![("antenna (simulated)", ANTENNA)];
+    // each trace is centred on its own system impedance; say so when they differ
+    let name = if (a.feed.z0_ohm - 50.0).abs() > 1e-9 {
+        format!("antenna (simulated, centre = {reference:.0} ohm)")
+    } else {
+        "antenna (simulated)".to_string()
+    };
+    let mut key = vec![(name, ANTENNA)];
     if !radio.is_empty() {
         trace(&painter, &chart, &radio, freq_mhz, RADIO);
-        key.push(("radio end of coax (simulated)", RADIO));
+        key.push(("radio end of coax (simulated)".into(), RADIO));
     }
-    if let Some(m) = a.measured {
+    // the same reach as the budget: a reading from another band does not belong here
+    if let Some(m) = a.measured.filter(|&m| rf::reading_applies(m, freq_mhz)) {
         let z = Complex64::new(m.r_ohm, m.x_ohm);
         painter.circle_filled(chart.at(gamma(z / 50.0)), 5.0, MEASURED);
-        key.push(match m.at {
-            MeasuredAt::Radio => ("your reading, radio end", MEASURED),
-            MeasuredAt::Antenna => ("your reading, antenna end", MEASURED),
-        });
+        let end = match m.at {
+            MeasuredAt::Radio => "radio",
+            MeasuredAt::Antenna => "antenna",
+        };
+        key.push((format!("your reading, {end} end"), MEASURED));
     }
-    key.push(("ring: low end of sweep, dot: your frequency", text));
+    key.push(("ring: low end of sweep, dot: your frequency".into(), text));
     for (row, (label, colour)) in key.into_iter().enumerate() {
         let at = rect.left_top() + Vec2::new(4.0, 4.0 + 14.0 * row as f32);
         let font = FontId::proportional(11.0);

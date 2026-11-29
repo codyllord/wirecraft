@@ -18,11 +18,18 @@ Plan: [docs/plan.md](docs/plan.md). Findings: [docs/phase0.md](docs/phase0.md).
 
 ## Project files
 
-TOML, metres, z is height. `[ground]` (`free`, `perfect` or `real`), one or more `[[wire]]`
-(name, start, end, diameter_mm, optional segments), one `[feed]` (wire, `at` 0..1, z0_ohm,
-impedance_ratio, transformer_loss_db), optional `[feedline]` (cable, length_m), optional
-`[measured]` (r_ohm, x_ohm, freq_mhz, at = "radio" or "antenna") and optional `[[load]]` (R-L-C in series, or `parallel = true` for a trap; `q` gives the coil a Q), optional
-`[tuner]` (kind = "l", "pi" or "t", inductor_q, capacitor_q, network_q) takes wire, `at`, r_ohm, l_uh, c_pf.
+TOML, metres, z is height.
+
+| table | contents |
+|---|---|
+| `[ground]` | `type` = `free`, `perfect` or `real` (with permittivity, conductivity_s_m) |
+| `[[wire]]` | name, start, end, diameter_mm, optional segments |
+| `[feed]` | wire, `at` 0..1, z0_ohm, impedance_ratio, transformer_loss_db |
+| `[[load]]` | wire, `at`, r_ohm, l_uh, c_pf; `parallel = true` for a trap; `q` gives the coil a Q |
+| `[feedline]` | cable, length_m |
+| `[tuner]` | kind = `l`, `pi` or `t`; inductor_q, capacitor_q, network_q |
+| `[measured]` | r_ohm, x_ohm, freq_mhz, at = `radio` or `antenna` |
+
 Wires connect only where their ends coincide.
 
 ## Reading the output
@@ -35,7 +42,8 @@ gain over 0.2 dB or efficiency over 2 points. End-fed antennas fail on impedance
 
 Pick a template, set the frequency, edit dimensions (drag a value or double-click to type).
 Results recompute as you change things. Template sizes are starting points near resonance,
-not optimised designs. A project opened from a file is shown and solved but not editable.
+not optimised designs. For a project opened from a file, wires and ground are fixed; coils, traps and station
+settings can be changed.
 Save never overwrites an existing file. Pattern cuts go through the strongest direction.
 The 3D view turns by dragging, zooms on the antenna with the wheel, pans with a right-drag, and its lower edge can be dragged; "Close up" frames the wires alone. A Yagi's
 boom is drawn for orientation only; it is not part of the simulation.
