@@ -2,11 +2,13 @@
 
 use crate::{parse, Error, FreqResult};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
+/// Extra allowance per frequency: a long wire over real ground passes 60 s on a big sweep.
+const TIMEOUT_PER_POINT: Duration = Duration::from_secs(1);
 /// Where scripts/build-necpp.sh installs, relative to $HOME.
 const NECPP_UNDER_HOME: &str = ".local/opt/necpp-2.3.5/bin/nec2++";
 
@@ -18,7 +20,12 @@ pub fn default_engine() -> PathBuf {
     }
 }
 
-fn wait(engine: &Path, deck_path: &Path, out_path: &Path) -> Result<(), Error> {
+fn wait(
+    engine: &Path,
+    deck_path: &Path,
+    out_path: &Path,
+    timeout: Duration,
+) -> Result<ExitStatus, Error> {
     let mut child = Command::new(engine)
         .arg("-i")
         .arg(deck_path)
@@ -32,8 +39,8 @@ fn wait(engine: &Path, deck_path: &Path, out_path: &Path) -> Result<(), Error> {
     loop {
         match child.try_wait() {
             // a failed run is diagnosed from the listing, which says why
-            Ok(Some(_)) => return Ok(()),
-            Ok(None) if started.elapsed() < TIMEOUT => {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) if started.elapsed() < timeout => {
                 std::thread::sleep(Duration::from_millis(2));
             }
             other => {
@@ -42,7 +49,7 @@ fn wait(engine: &Path, deck_path: &Path, out_path: &Path) -> Result<(), Error> {
                 let _ = child.wait();
                 return Err(Error::Engine(match other {
                     Err(e) => format!("waiting failed: {e}"),
-                    _ => format!("no result after {TIMEOUT:?}"),
+                    _ => format!("no result after {timeout:?}"),
                 }));
             }
         }
@@ -51,6 +58,11 @@ fn wait(engine: &Path, deck_path: &Path, out_path: &Path) -> Result<(), Error> {
 
 /// Run `deck` through `engine` and parse what it writes.
 pub fn run(engine: &Path, deck: &str) -> Result<Vec<FreqResult>, Error> {
+    run_points(engine, deck, 1)
+}
+
+/// `run` with the time limit scaled for a deck covering `points` frequencies.
+pub(crate) fn run_points(engine: &Path, deck: &str, points: u32) -> Result<Vec<FreqResult>, Error> {
     static SERIAL: AtomicU32 = AtomicU32::new(0);
     let dir = std::env::temp_dir().join(format!(
         "antenna-nec-{}-{}",
@@ -58,18 +70,23 @@ pub fn run(engine: &Path, deck: &str) -> Result<Vec<FreqResult>, Error> {
         SERIAL.fetch_add(1, Ordering::Relaxed)
     ));
     std::fs::create_dir(&dir).map_err(|e| Error::Engine(format!("{}: {e}", dir.display())))?;
-    let result = run_in(engine, deck, &dir);
+    let result = run_in(engine, deck, &dir, TIMEOUT + TIMEOUT_PER_POINT * points);
     // leftover temp files are not worth failing a good run over
     let _ = std::fs::remove_dir_all(&dir);
     result
 }
 
-fn run_in(engine: &Path, deck: &str, dir: &Path) -> Result<Vec<FreqResult>, Error> {
+fn run_in(
+    engine: &Path,
+    deck: &str,
+    dir: &Path,
+    timeout: Duration,
+) -> Result<Vec<FreqResult>, Error> {
     let (deck_path, out_path) = (dir.join("model.nec"), dir.join("model.out"));
     std::fs::write(&deck_path, deck).map_err(|e| Error::Engine(e.to_string()))?;
-    wait(engine, &deck_path, &out_path)?;
+    let status = wait(engine, &deck_path, &out_path, timeout)?;
     let listing = std::fs::read_to_string(&out_path)
-        .map_err(|e| Error::Engine(format!("no listing: {e}")))?;
+        .map_err(|e| Error::Engine(format!("no listing ({status}): {e}")))?;
     if let Some(at) = listing.find("Runtime Error") {
         let why: Vec<&str> = listing[at..]
             .lines()
@@ -78,6 +95,10 @@ fn run_in(engine: &Path, deck: &str, dir: &Path) -> Result<Vec<FreqResult>, Erro
             .map(str::trim)
             .collect();
         return Err(Error::Engine(why.join(" ")));
+    }
+    // checked after the listing, which gives a better reason when it has one
+    if !status.success() {
+        return Err(Error::Engine(format!("engine failed: {status}")));
     }
     parse(&listing)
 }

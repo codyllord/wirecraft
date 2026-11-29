@@ -3,7 +3,8 @@
 
 mod commands;
 
-use clap::{Parser, Subcommand};
+use clap::error::ErrorKind;
+use clap::{CommandFactory, Parser, Subcommand};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -64,7 +65,12 @@ fn main() -> ExitCode {
             stop,
             step,
             csv,
-        } => commands::sweep(out, &engine, &file, (start, stop, step), csv),
+        } => {
+            // a bad range is a usage error (exit 2), like any other bad argument
+            let sweep = commands::sweep_of((start, stop, step))
+                .unwrap_or_else(|why| Cli::command().error(ErrorKind::ValueValidation, why).exit());
+            commands::sweep(out, &engine, &file, sweep, csv)
+        }
         Command::Deck { file, freq } => commands::deck(out, &file, freq),
     };
     match done {

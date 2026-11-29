@@ -88,6 +88,27 @@ fn check_description(a: &Antenna, mesh: &Mesh, out: &mut Issues) {
     }
 }
 
+fn check_values(a: &Antenna, out: &mut Issues) {
+    let not_negative = |v: f64| v.is_finite() && v >= 0.0;
+    for l in &a.loads {
+        if ![l.r_ohm, l.l_uh, l.c_pf].into_iter().all(not_negative) {
+            out.error(format!(
+                "load on {:?}: r, l and c cannot be negative",
+                l.wire
+            ));
+        }
+    }
+    if let Ground::Real {
+        permittivity,
+        conductivity_s_m,
+    } = a.ground
+    {
+        if !(permittivity.is_finite() && permittivity >= 1.0) || !not_negative(conductivity_s_m) {
+            out.error("ground needs permittivity >= 1 and conductivity >= 0".into());
+        }
+    }
+}
+
 fn check_segments(w: &Wire, n: u32, wavelength: f64, out: &mut Issues) {
     let segment = w.length_m() / f64::from(n);
     let name = &w.name;
@@ -144,6 +165,7 @@ pub fn check(antenna: &Antenna, mesh: &Mesh, freq_mhz: f64) -> Vec<Issue> {
         return out.0;
     }
     check_description(antenna, mesh, &mut out);
+    check_values(antenna, &mut out);
     if !out.0.is_empty() {
         // the geometry rules assume a well formed description
         return out.0;
@@ -200,12 +222,31 @@ mod tests {
     }
 
     #[test]
+    fn impossible_loads_and_ground_are_errors() {
+        let mut a = dipole();
+        a.loads.push(crate::Load {
+            wire: "flat".into(),
+            at: 0.5,
+            r_ohm: -50.0,
+            l_uh: 0.0,
+            c_pf: 0.0,
+        });
+        assert!(has(&issues(&a, 14.2), Severity::Error, "negative"));
+        let mut a = dipole();
+        a.ground = Ground::Real {
+            permittivity: 13.0,
+            conductivity_s_m: -0.005,
+        };
+        assert!(has(&issues(&a, 14.2), Severity::Error, "conductivity"));
+    }
+
+    #[test]
     fn coarse_and_underground_wires_are_errors() {
         let mut a = dipole();
         a.wires[0].segments = Some(3);
         assert!(has(&issues(&a, 14.2), Severity::Error, "limit 0.1"));
         let mut a = dipole();
-        a.ground = Ground::Perfect;
+        a.ground = Ground::Perfect {};
         a.wires[0].start[2] = -1.0;
         assert!(has(&issues(&a, 14.2), Severity::Error, "below ground"));
     }

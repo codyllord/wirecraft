@@ -78,7 +78,9 @@ fn print_result(out: &mut impl Write, a: &Antenna, c: &Convergence) -> Done {
         flag(c.impedance_ok())
     )?;
     let input = r.power.input_w;
-    let far = r.far_field_fraction().unwrap_or(f64::NAN);
+    let far = r
+        .far_field_fraction()
+        .ok_or("no average gain in the engine listing")?;
     let conductors = r.power.structure_loss_w / input;
     writeln!(
         out,
@@ -89,16 +91,27 @@ fn print_result(out: &mut impl Write, a: &Antenna, c: &Convergence) -> Done {
     if a.is_grounded() {
         // whatever was radiated but did not reach the sky went into the ground
         let ground = (r.power.radiated_w / input - far).max(0.0);
-        writeln!(out, "  ground          {:5.1}% lost", 100.0 * ground)?;
+        writeln!(
+            out,
+            "  ground          {:5.1}% lost{}",
+            100.0 * ground,
+            flag(c.pattern_ok())
+        )?;
     }
-    writeln!(out, "  far field       {:5.1}% of input", 100.0 * far)?;
+    writeln!(
+        out,
+        "  far field       {:5.1}% of input{}",
+        100.0 * far,
+        flag(c.pattern_ok())
+    )?;
     if let Some(p) = r.peak() {
         writeln!(
             out,
-            "  peak gain       {:+.2} dBi at elevation {:.0}, azimuth {:.0} deg",
+            "  peak gain       {:+.2} dBi at elevation {:.0}, azimuth {:.0} deg{}",
             p.gain_dbi,
             90.0 - p.theta_deg,
-            p.phi_deg % 360.0
+            p.phi_deg % 360.0,
+            flag(c.pattern_ok())
         )?;
     }
     writeln!(
@@ -121,7 +134,7 @@ pub fn run(out: &mut impl Write, engine: &Path, file: &Path, freqs: &[f64]) -> D
     Ok(())
 }
 
-fn sweep_of((start, stop, step): (f64, f64, f64)) -> Result<Sweep, String> {
+pub fn sweep_of((start, stop, step): (f64, f64, f64)) -> Result<Sweep, String> {
     if !(start > 0.0 && stop >= start && step > 0.0) {
         return Err("need 0 < start <= stop and step > 0".into());
     }
@@ -137,15 +150,8 @@ fn sweep_of((start, stop, step): (f64, f64, f64)) -> Result<Sweep, String> {
     })
 }
 
-pub fn sweep(
-    out: &mut impl Write,
-    engine: &Path,
-    file: &Path,
-    range: (f64, f64, f64),
-    csv: bool,
-) -> Done {
+pub fn sweep(out: &mut impl Write, engine: &Path, file: &Path, sweep: Sweep, csv: bool) -> Done {
     let a = load(file)?;
-    let sweep = sweep_of(range)?;
     // one mesh for the whole range, fine enough for the top of it
     let mesh = Mesh::new(&a, sweep.stop_mhz());
     for freq in [sweep.start_mhz, sweep.stop_mhz()] {

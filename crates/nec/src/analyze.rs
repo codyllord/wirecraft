@@ -1,6 +1,7 @@
 //! Runs that answer "what does it do" and "can that answer be trusted".
 
-use crate::{deck, run, Error, FreqResult, Request, Sweep};
+use crate::run::run_points;
+use crate::{deck, Error, FreqResult, Request, Sweep};
 use model::{Antenna, Ground, Mesh};
 use std::path::Path;
 
@@ -19,7 +20,16 @@ pub fn solve(
     sweep: Sweep,
     request: Request,
 ) -> Result<Vec<FreqResult>, Error> {
-    run(engine, &deck(a, mesh, sweep, request)?)
+    let results = run_points(engine, &deck(a, mesh, sweep, request)?, sweep.count)?;
+    // an engine that dies part way leaves a listing that parses, just shorter
+    if results.len() != sweep.count as usize {
+        return Err(Error::Engine(format!(
+            "{} of {} frequencies came back",
+            results.len(),
+            sweep.count
+        )));
+    }
+    Ok(results)
 }
 
 fn pattern_at(engine: &Path, a: &Antenna, mesh: &Mesh, freq_mhz: f64) -> Result<FreqResult, Error> {
@@ -69,7 +79,10 @@ pub fn converge(engine: &Path, a: &Antenna, freq_mhz: f64) -> Result<Convergence
     let mesh = Mesh::new(a, freq_mhz);
     Ok(Convergence {
         coarse: pattern_at(engine, a, &mesh, freq_mhz)?,
-        fine: pattern_at(engine, a, &mesh.refined(), freq_mhz)?,
+        fine: pattern_at(engine, a, &mesh.refined(), freq_mhz).map_err(|e| match e {
+            Error::Model(m) => Error::Model(format!("cannot check convergence, finer mesh: {m}")),
+            other => other,
+        })?,
     })
 }
 
@@ -80,7 +93,7 @@ pub fn average_gain_test(engine: &Path, a: &Antenna, freq_mhz: f64) -> Result<f6
     lossless.wire_conductivity_s_m = None;
     lossless.loads.iter_mut().for_each(|l| l.r_ohm = 0.0);
     if lossless.is_grounded() {
-        lossless.ground = Ground::Perfect;
+        lossless.ground = Ground::Perfect {};
     }
     let mesh = Mesh::new(&lossless, freq_mhz);
     pattern_at(engine, &lossless, &mesh, freq_mhz)?

@@ -100,8 +100,8 @@ pub fn deck(a: &Antenna, mesh: &Mesh, sweep: Sweep, request: Request) -> Result<
     geometry_cards(&mut d, a, mesh);
     load_cards(&mut d, a, mesh);
     match a.ground {
-        Ground::Free => {}
-        Ground::Perfect => d.push_str("GN 1\n"),
+        Ground::Free {} => {}
+        Ground::Perfect {} => d.push_str("GN 1\n"),
         Ground::Real {
             permittivity,
             conductivity_s_m,

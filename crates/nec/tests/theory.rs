@@ -44,7 +44,7 @@ fn pattern(a: &Antenna) -> FreqResult {
 
 #[test]
 fn half_wave_dipole_in_free_space() {
-    let r = pattern(&dipole(0.4853, 0.0, Ground::Free));
+    let r = pattern(&dipole(0.4853, 0.0, Ground::Free {}));
     assert!((65.0..80.0).contains(&r.feed.r_ohm), "{:?}", r.feed);
     assert!(r.feed.x_ohm.abs() < 8.0, "near resonance: {:?}", r.feed);
     let gain = r.peak().unwrap().gain_dbi;
@@ -53,7 +53,7 @@ fn half_wave_dipole_in_free_space() {
 
 #[test]
 fn average_gain_is_unity_without_losses() {
-    for ground in [Ground::Free, Ground::Perfect] {
+    for ground in [Ground::Free {}, Ground::Perfect {}] {
         let a = dipole(0.4853, 0.5, ground);
         let fraction = average_gain_test(&default_engine(), &a, FREQ_MHZ).unwrap();
         assert!((fraction - 1.0).abs() < 0.02, "{ground:?}: {fraction}");
@@ -62,7 +62,7 @@ fn average_gain_is_unity_without_losses() {
 
 #[test]
 fn a_centre_fed_dipole_converges() {
-    let a = dipole(0.4853, 0.0, Ground::Free);
+    let a = dipole(0.4853, 0.0, Ground::Free {});
     let c = converge(&default_engine(), &a, FREQ_MHZ).unwrap();
     assert!(c.impedance_ok(), "{}", c.impedance_change());
     assert!(c.pattern_ok());
@@ -81,7 +81,7 @@ fn real_ground_absorbs_power() {
 
 #[test]
 fn a_lossy_coil_shows_up_in_the_power_budget() {
-    let mut a = dipole(0.3, 0.0, Ground::Free);
+    let mut a = dipole(0.3, 0.0, Ground::Free {});
     let without = pattern(&a);
     a.loads.push(Load {
         wire: "flat".into(),

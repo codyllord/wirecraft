@@ -40,7 +40,13 @@ impl Mesh {
         let segments = antenna
             .wires
             .iter()
-            .map(|w| w.segments.unwrap_or_else(|| auto_segments(w, freq_mhz)))
+            // an even count would put a centre feed off centre, and move it on refinement
+            .map(|w| {
+                w.segments.map_or_else(
+                    || auto_segments(w, freq_mhz),
+                    |n| if n == 0 { 0 } else { odd(n) },
+                )
+            })
             .collect();
         Mesh { segments }
     }
@@ -72,6 +78,13 @@ mod tests {
         assert_eq!(low.segments[0] % 2, 1);
         assert!(high.segments[0] > low.segments[0]);
         assert_eq!(low.refined().segments[0], 2 * low.segments[0] + 1);
+    }
+
+    #[test]
+    fn fixed_counts_are_made_odd() {
+        let mut a = Antenna::from_toml(DIPOLE).unwrap();
+        a.wires[0].segments = Some(20);
+        assert_eq!(Mesh::new(&a, 14.2).segments, [21]);
     }
 
     #[test]

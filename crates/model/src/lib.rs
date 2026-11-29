@@ -24,16 +24,22 @@ pub struct Antenna {
     pub loads: Vec<Load>,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Ground {
-    #[default]
-    Free,
-    Perfect,
+    // empty braces, not unit variants: serde would accept stray keys on those
+    Free {},
+    Perfect {},
     Real {
         permittivity: f64,
         conductivity_s_m: f64,
     },
+}
+
+impl Default for Ground {
+    fn default() -> Self {
+        Ground::Free {}
+    }
 }
 
 /// A straight wire. The z axis is height above ground.
@@ -44,7 +50,7 @@ pub struct Wire {
     pub start: [f64; 3],
     pub end: [f64; 3],
     pub diameter_mm: f64,
-    /// Fix the segment count; by default it follows the frequency.
+    /// Fix the segment count (rounded up to odd); by default it follows the frequency.
     pub segments: Option<u32>,
 }
 
@@ -113,7 +119,7 @@ impl Antenna {
     }
 
     pub fn is_grounded(&self) -> bool {
-        !matches!(self.ground, Ground::Free)
+        !matches!(self.ground, Ground::Free {})
     }
 }
 
@@ -143,6 +149,10 @@ pub(crate) mod tests {
 
     #[test]
     fn misspelt_keys_are_rejected() {
+        for kind in ["free", "perfect"] {
+            let stray = format!("{DIPOLE}\n[ground]\ntype = \"{kind}\"\npermittivity = 13.0\n");
+            assert!(Antenna::from_toml(&stray).is_err(), "{kind}");
+        }
         let typo = DIPOLE.replace("diameter_mm", "diamter_mm");
         assert!(Antenna::from_toml(&typo).is_err());
     }
