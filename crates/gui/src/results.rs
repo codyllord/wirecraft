@@ -142,13 +142,24 @@ fn patterns(ui: &mut Ui, r: &FreqResult, grounded: bool) {
 
 pub fn plots(app: &mut App, ui: &mut Ui) {
     let antenna = app.antenna();
+    // overlays only for the antenna as it is now, never a stale solution
+    let solved = app
+        .outcome
+        .as_ref()
+        .filter(|o| o.serial == app.wanted)
+        .and_then(|o| Some((&o.job.antenna, &o.analysis.as_ref().ok()?.convergence.fine)));
+    let (view, layers) = (&mut app.view, &mut app.layers);
+    if layers.large {
+        preview::show(ui, &antenna, solved, view, layers);
+        return;
+    }
     // its own resizable panel, so the view can be given as much room as wanted
     let tallest = (ui.available_height() - 200.0).max(200.0);
     egui::Panel::top("preview")
         .resizable(true)
-        .default_size(280.0)
+        .default_size(300.0)
         .size_range(160.0..=tallest)
-        .show(ui, |ui| preview::show(ui, &antenna, &mut app.view));
+        .show(ui, |ui| preview::show(ui, &antenna, solved, view, layers));
     let Some(outcome) = &app.outcome else { return };
     let Ok(analysis) = &outcome.analysis else {
         return;

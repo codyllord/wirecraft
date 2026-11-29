@@ -1,6 +1,6 @@
 # antenna-studio: design ham antennas, view their patterns, account for every lost watt
 
-Runs on: a Linux desktop, by hand. No service, cron or port. Status: phase 3 (desktop app and command line, with power budget, tuner and Smith chart).
+Runs on: a Linux desktop, by hand. No service, cron or port. Status: phase 4 (desktop app with 3D pattern and current, power budget; command line).
 Deploy: none; `cargo run` from this checkout.
 Config & secrets: no secrets. `ANTENNA_NEC_ENGINE` overrides the engine path,
 `ANTENNA_NECPP_PREFIX` the install prefix used by the build script (set both together).
@@ -47,6 +47,11 @@ settings can be changed.
 Save never overwrites an existing file. Pattern cuts go through the strongest direction.
 The 3D view turns by dragging, zooms on the antenna with the wheel, pans with a right-drag, and its lower edge can be dragged; "Close up" frames the wires alone. A Yagi's
 boom is drawn for orientation only; it is not part of the simulation.
+
+**Pattern** shows the far field as a surface: distance from its centre and colour both mean gain,
+over the same 30 dB range as the polar plots; its size has no meaning in metres. **Current** draws
+the current along each wire, with the curve crossing to the other side where the phase reverses.
+**Large view** gives the 3D view the whole middle of the window.
 
 ## The power budget
 

@@ -49,12 +49,22 @@ pub struct Losses {
     pub far_field: f64,
 }
 
+/// Current at the middle of one segment.
+#[derive(Clone, Copy, Debug)]
+pub struct SegmentCurrent {
+    /// Wire tag; segments of a wire are listed in order from its start.
+    pub tag: u32,
+    pub magnitude_a: f64,
+    pub phase_deg: f64,
+}
+
 #[derive(Clone, Debug)]
 pub struct FreqResult {
     pub freq_mhz: f64,
     pub feed: Impedance,
     pub power: PowerBudget,
     pub pattern: Vec<PatternPoint>,
+    pub currents: Vec<SegmentCurrent>,
     /// Average power gain and the solid angle (steradians) it was taken over.
     average: Option<(f64, f64)>,
 }
@@ -154,6 +164,7 @@ enum Section {
     Feed,
     Power,
     Pattern,
+    Currents,
 }
 
 fn number(s: &str) -> Result<f64, Error> {
@@ -219,6 +230,8 @@ pub fn parse(listing: &str) -> Result<Vec<FreqResult>, Error> {
             section = Section::Feed;
         } else if line.contains("POWER BUDGET") {
             section = Section::Power;
+        } else if line.contains("CURRENTS AND LOCATION") {
+            section = Section::Currents;
         } else if line.contains("RADIATION PATTERNS") {
             section = Section::Pattern;
         } else if line.contains("AVERAGE POWER GAIN") {
@@ -239,6 +252,7 @@ pub fn parse(listing: &str) -> Result<Vec<FreqResult>, Error> {
                     },
                     power: PowerBudget::default(),
                     pattern: Vec::new(),
+                    currents: Vec::new(),
                     average: None,
                 });
                 section = Section::Other;
@@ -246,6 +260,15 @@ pub fn parse(listing: &str) -> Result<Vec<FreqResult>, Error> {
         } else if let Some(last) = results.last_mut() {
             if section == Section::Power {
                 read_power(&mut last.power, line)?;
+            } else if section == Section::Currents {
+                // segment, tag, x, y, z, length, real, imaginary, magnitude, phase
+                if let Some(v) = leading_numbers(line, 10) {
+                    last.currents.push(SegmentCurrent {
+                        tag: v[1] as u32,
+                        magnitude_a: v[8],
+                        phase_deg: v[9],
+                    });
+                }
             } else if section == Section::Pattern {
                 // theta, phi, vertical, horizontal, total
                 if let Some(v) = leading_numbers(line, 5) {
@@ -277,6 +300,16 @@ mod tests {
         assert!(r[1].power.input_w > r[1].power.radiated_w);
         assert!(r[1].power.structure_loss_w > 0.0);
         assert_eq!(r[1].pattern.len(), 7 * 25);
+        for result in &r {
+            assert_eq!(result.currents.len(), 21, "one per segment");
+        }
+        // a centre-fed dipole: strongest in the middle, faint at the ends
+        let middle = r[1].currents[10].magnitude_a;
+        assert!(r[1]
+            .currents
+            .iter()
+            .all(|c| c.tag == 1 && c.magnitude_a <= middle));
+        assert!(r[1].currents[0].magnitude_a < 0.2 * middle);
         let fraction = r[1].far_field_fraction().unwrap();
         assert!((0.5..0.9).contains(&fraction), "{fraction}");
     }

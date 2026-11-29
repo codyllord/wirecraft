@@ -1,7 +1,9 @@
 //! Painting the 3D view.
 
 use super::camera::{Camera, View};
+use super::pattern::Surface;
 use super::scene::{self, Floor, Point, PERSON_M};
+use super::{Layers, Solved};
 use egui::{Align2, Color32, FontId, Painter, Rect, Shape, Stroke, Vec2, Visuals};
 use model::{Antenna, Ground};
 use std::cell::RefCell;
@@ -14,7 +16,7 @@ const Y_AXIS: Color32 = Color32::from_rgb(90, 180, 90);
 const Z_AXIS: Color32 = Color32::from_rgb(100, 140, 240);
 
 pub struct Colours {
-    text: Color32,
+    pub(super) text: Color32,
     faint: Color32,
 }
 
@@ -40,16 +42,16 @@ fn free_spot(wanted: Rect, taken: &[Rect]) -> Rect {
         .unwrap_or(wanted)
 }
 
-struct Pen<'a> {
-    painter: &'a Painter,
+pub(super) struct Pen<'a> {
+    pub(super) painter: &'a Painter,
     /// Where labels already are.
     taken: RefCell<Vec<Rect>>,
-    camera: Camera,
-    colours: &'a Colours,
+    pub(super) camera: Camera,
+    pub(super) colours: &'a Colours,
 }
 
 impl Pen<'_> {
-    fn line(&self, a: Point, b: Point, stroke: Stroke) {
+    pub(super) fn line(&self, a: Point, b: Point, stroke: Stroke) {
         let ends = [self.camera.screen(a), self.camera.screen(b)];
         self.painter.line_segment(ends, stroke);
     }
@@ -61,7 +63,14 @@ impl Pen<'_> {
             .extend(Shape::dashed_line(&ends, stroke, 4.0, 4.0));
     }
 
-    fn text(&self, at: Point, offset: Vec2, anchor: Align2, label: &str, colour: Color32) {
+    pub(super) fn text(
+        &self,
+        at: Point,
+        offset: Vec2,
+        anchor: Align2,
+        label: &str,
+        colour: Color32,
+    ) {
         let pos = self.camera.screen(at) + offset;
         let font = FontId::proportional(12.0);
         let galley = self.painter.layout_no_wrap(label.into(), font, colour);
@@ -199,13 +208,27 @@ fn middle_of(a: &Antenna) -> Point {
     })
 }
 
-pub fn scene(painter: &Painter, rect: Rect, a: &Antenna, view: View, colours: &Colours) {
+pub fn scene(
+    painter: &Painter,
+    rect: Rect,
+    a: &Antenna,
+    solved: Solved<'_>,
+    view: View,
+    layers: Layers,
+    colours: &Colours,
+) {
     let floor = Floor::new(a);
     let person = scene::person_at(a, &floor);
+    let surface = solved
+        .filter(|_| layers.pattern)
+        .and_then(|(_, r)| Surface::new(a, &floor, r));
     let mut points: Vec<Point> = a.wires.iter().flat_map(|w| [w.start, w.end]).collect();
     if !view.close_up {
         points.extend(floor.corners());
         points.extend(person.map(|p| [p[0], p[1], PERSON_M]));
+        if let Some(s) = &surface {
+            points.extend(s.points());
+        }
     }
     let painter = painter.with_clip_rect(rect);
     let pen = Pen {
@@ -216,6 +239,11 @@ pub fn scene(painter: &Painter, rect: Rect, a: &Antenna, view: View, colours: &C
     };
     pen.floor(&floor, a.ground);
     pen.axes(&floor);
+    // the surface goes under the antenna, so the wires can always be seen
+    if let Some(s) = &surface {
+        pen.surface(s);
+        pen.scale_bar(rect, s);
+    }
     if a.is_grounded() {
         for p in scene::heights_to_mark(a) {
             pen.height(p);
@@ -229,11 +257,21 @@ pub fn scene(painter: &Painter, rect: Rect, a: &Antenna, view: View, colours: &C
         pen.boom(&centres);
     }
     pen.antenna(a);
-    let surface = crate::form::ground_label(a.ground);
-    let note = format!(
-        "{surface}, grid squares {}\ndrag to turn, right-drag to move, scroll to zoom, double-click to reset",
+    if let Some((solved_antenna, r)) = solved.filter(|_| layers.current) {
+        pen.currents(solved_antenna, &floor, r);
+    }
+    let ground = crate::form::ground_label(a.ground);
+    let mut note = format!(
+        "{ground}, grid squares {}\ndrag to turn, right-drag to move, scroll to zoom, \
+         double-click to reset",
         scene::metres(floor.step)
     );
+    if surface.is_some() {
+        note.push_str("\npattern: shape and gain only, its size means nothing in metres");
+    }
+    if layers.current && solved.is_some() {
+        note.push_str("\ncurrent: wire colour and curve are relative; the dBi key is not for them");
+    }
     let font = FontId::proportional(12.0);
     painter.text(rect.left_top(), Align2::LEFT_TOP, note, font, colours.text);
 }

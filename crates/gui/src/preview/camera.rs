@@ -58,6 +58,13 @@ impl View {
         let depth = p[0] * sy + p[1] * cy;
         (right, p[2] * cp + depth * sp)
     }
+
+    /// How far away a point is along the line of sight; bigger is farther.
+    pub fn depth(self, p: Point) -> f64 {
+        let (sy, cy) = self.yaw.sin_cos();
+        let (sp, cp) = self.pitch.sin_cos();
+        (p[0] * sy + p[1] * cy) * cp - p[2] * sp
+    }
 }
 
 /// Maps model points to the screen so that a set of points fills a rectangle. Zooming in
@@ -99,6 +106,10 @@ impl Camera {
         }
     }
 
+    pub fn depth(&self, p: Point) -> f64 {
+        self.view.depth(p)
+    }
+
     pub fn screen(&self, p: Point) -> Pos2 {
         let (x, y) = self.view.project(p);
         let dx = (x - self.middle.0) * self.scale;
@@ -124,6 +135,16 @@ mod tests {
         view.pitch = std::f64::consts::FRAC_PI_2;
         let (x, y) = view.project([1.0, 5.0, 2.0]);
         assert!((x - 1.0).abs() < 1e-9 && (y - 5.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn nearer_things_have_less_depth() {
+        let mut view = View::default();
+        (view.yaw, view.pitch) = (0.0, 0.0);
+        assert!(view.depth([0.0, -5.0, 0.0]) < view.depth([0.0, 5.0, 0.0]));
+        view.pitch = std::f64::consts::FRAC_PI_2;
+        // seen from above, higher is nearer
+        assert!(view.depth([0.0, 0.0, 5.0]) < view.depth([0.0, 0.0, 0.0]));
     }
 
     #[test]

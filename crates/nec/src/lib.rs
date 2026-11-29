@@ -9,7 +9,7 @@ mod run;
 
 pub use analyze::{average_gain_test, converge, solve, Convergence};
 pub use deck::{deck, Request, Sweep};
-pub use parse::{parse, FreqResult, Impedance, Losses, PatternPoint, PowerBudget};
+pub use parse::{parse, FreqResult, Impedance, Losses, PatternPoint, PowerBudget, SegmentCurrent};
 pub use run::{default_engine, run};
 
 /// Anything that can go wrong between a model and its results.
