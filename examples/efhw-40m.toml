@@ -1,0 +1,26 @@
+# 40 m end-fed half wave behind a 49:1. ASSUMED geometry, not measured from the real one.
+name = "40 m EFHW (assumed geometry)"
+wire_conductivity_s_m = 5.8e7
+
+[ground]
+type = "real"
+permittivity = 13.0
+conductivity_s_m = 0.005
+
+[[wire]]
+name = "radiator"
+start = [0.0, 0.0, 3.8]
+end = [20.258, 0.0, 2.5]
+diameter_mm = 1.0
+
+# stands in for the feedline between the transformer and the choke
+[[wire]]
+name = "counterpoise"
+start = [0.0, 0.0, 3.8]
+end = [0.0, 0.0, 1.8]
+diameter_mm = 1.0
+
+[feed]
+wire = "radiator"
+at = 0.0
+impedance_ratio = 49.0

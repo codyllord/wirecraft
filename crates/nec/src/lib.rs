@@ -2,11 +2,13 @@
 //!
 //! Units are SI (metres, siemens per metre) except frequency, which is MHz as NEC wants it.
 
+mod analyze;
 mod deck;
 mod parse;
 mod run;
 
-pub use deck::{deck, Feed, Ground, Model, Request, Sweep, Wire};
+pub use analyze::{average_gain_test, converge, solve, Convergence};
+pub use deck::{deck, Request, Sweep};
 pub use parse::{parse, FreqResult, Impedance, PatternPoint, PowerBudget};
 pub use run::{default_engine, run};
 
