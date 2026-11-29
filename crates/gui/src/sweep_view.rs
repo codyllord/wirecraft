@@ -1,5 +1,6 @@
 //! SWR against frequency.
 
+use crate::compare::Kept;
 use crate::worker::Job;
 use egui::Ui;
 use egui_plot::{Legend, Line, Plot, PlotPoints, VLine};
@@ -9,7 +10,12 @@ use nec::FreqResult;
 /// SWR above this is drawn at the top edge.
 const SWR_CEILING: f64 = 10.0;
 
-pub fn show(ui: &mut Ui, sweep: &[FreqResult], antenna: &Antenna, job: &Job) {
+pub fn show(ui: &mut Ui, sweep: &[FreqResult], antenna: &Antenna, job: &Job, kept: Option<&Kept>) {
+    let kept_points: Vec<[f64; 2]> = kept.map_or_else(Vec::new, |k| {
+        let reference = k.antenna.feed.reference_ohm();
+        let point = |r: &FreqResult| [r.freq_mhz, r.feed.swr(reference).min(SWR_CEILING)];
+        k.sweep.iter().map(point).collect()
+    });
     let reference_ohm = antenna.feed.reference_ohm();
     let freq_mhz = job.freq_mhz;
     let points: Vec<[f64; 2]> = sweep
@@ -51,6 +57,12 @@ pub fn show(ui: &mut Ui, sweep: &[FreqResult], antenna: &Antenna, job: &Job) {
                 plot.line(Line::new(
                     "radio end of coax (simulated)",
                     PlotPoints::from(at_radio),
+                ));
+            }
+            if !kept_points.is_empty() {
+                plot.line(Line::new(
+                    "kept, at its antenna",
+                    PlotPoints::from(kept_points),
                 ));
             }
             plot.vline(VLine::new("frequency", freq_mhz));

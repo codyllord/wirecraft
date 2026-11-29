@@ -13,7 +13,7 @@ Operate:
 
 Layout: `crates/model` (antenna, project files, mesh, geometry rules), `crates/nec` (deck,
 engine subprocess, parser, convergence and average gain checks), `crates/cli` (the `antenna`
-command), `crates/rf` (coax, line math, power budget), `crates/gui` (the `antenna-studio` app). Example project files are in `examples/`.
+command), `crates/rf` (coax, line math, power budget), `crates/opt` (optimiser), `crates/gui` (the `antenna-studio` app). Example project files are in `examples/`.
 Plan: [docs/plan.md](docs/plan.md). Findings: [docs/phase0.md](docs/phase0.md).
 
 ## Project files
@@ -53,6 +53,12 @@ over the same 30 dB range as the polar plots; its size has no meaning in metres.
 the current along each wire, with the curve crossing to the other side where the phase reverses
 along that wire (phase between different wires is not shown).
 **Large view** gives the 3D view the whole middle of the window.
+
+**Optimise** (templates only) changes the ticked dimensions, up to 25% either way, towards the
+ticked goals: resonance, SWR, gain or front-to-back towards azimuth 0. Whatever the goals, SWR is
+held to 3 (or its starting value if worse). It finds a nearby improvement, not a global best, and
+nothing changes until you press Apply. **Keep for comparison** holds the current solution, drawn
+grey on the polar plots and as a second SWR curve.
 
 ## The power budget
 

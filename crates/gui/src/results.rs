@@ -2,12 +2,13 @@
 
 use crate::app::App;
 use crate::budget_view;
+use crate::compare::Kept;
 use crate::polar::Polar;
 use crate::preview;
-use crate::worker::Analysis;
+use crate::worker::{Analysis, Outcome};
 use crate::{smith, sweep_view};
 use egui::{Color32, RichText, Ui};
-use model::Severity;
+use model::{Antenna, Severity};
 use nec::FreqResult;
 
 const BAD: Color32 = Color32::from_rgb(230, 80, 70);
@@ -59,6 +60,35 @@ fn table(ui: &mut Ui, analysis: &Analysis, reference_ohm: f64) {
     }
 }
 
+fn compare_controls(
+    ui: &mut Ui,
+    kept: &mut Option<Kept>,
+    outcome: &Outcome,
+    solved: &Antenna,
+    current: bool,
+) {
+    let Ok(analysis) = &outcome.analysis else {
+        return;
+    };
+    if let Some(k) = kept {
+        ui.monospace(k.summary());
+    }
+    ui.horizontal(|ui| {
+        // an old solution must not be filed under the station as it is now
+        let keep = egui::Button::new("Keep for comparison");
+        if ui.add_enabled(current, keep).clicked() {
+            *kept = Some(Kept {
+                antenna: solved.clone(),
+                result: analysis.convergence.fine.clone(),
+                sweep: analysis.sweep.clone().unwrap_or_default(),
+            });
+        }
+        if kept.is_some() && ui.button("Clear").clicked() {
+            *kept = None;
+        }
+    });
+}
+
 pub fn numbers(app: &mut App, ui: &mut Ui) {
     ui.heading("Results");
     if app.worker_dead {
@@ -88,6 +118,8 @@ pub fn numbers(app: &mut App, ui: &mut Ui) {
             let mut solved = outcome.job.antenna.clone();
             app.station.apply(&mut solved);
             table(ui, analysis, solved.feed.reference_ohm());
+            let current = outcome.serial == app.wanted;
+            compare_controls(ui, &mut app.kept, outcome, &solved, current);
             ui.separator();
             if outcome.serial == app.wanted {
                 budget_view::show(ui, &solved, analysis, app.station.power_w);
@@ -101,7 +133,9 @@ pub fn numbers(app: &mut App, ui: &mut Ui) {
     }
 }
 
-fn patterns(ui: &mut Ui, r: &FreqResult, grounded: bool) {
+fn patterns(ui: &mut Ui, r: &FreqResult, kept: Option<&Kept>, grounded: bool) {
+    let kept_grounded = kept.is_some_and(|k| k.antenna.is_grounded());
+    let kept = kept.map(|k| &k.result);
     let (Some(peak), Some((theta, phi))) = (r.peak(), r.cut_angles()) else {
         return;
     };
@@ -112,6 +146,15 @@ fn patterns(ui: &mut Ui, r: &FreqResult, grounded: bool) {
         .clamp(180.0, 340.0);
     let azimuth = r.azimuth_cut(theta);
     let mut elevation = r.elevation_cut(phi);
+    // the kept pattern is sliced at the same angles, and both share one scale
+    let kept_azimuth = kept.map_or_else(Vec::new, |k| k.azimuth_cut(theta));
+    let mut kept_elevation = kept.map_or_else(Vec::new, |k| k.elevation_cut(phi));
+    let max_dbi = kept
+        .and_then(|k| k.peak())
+        .map_or(peak.gain_dbi, |k| k.gain_dbi.max(peak.gain_dbi));
+    if let Some(&first) = kept_elevation.first().filter(|_| !kept_grounded) {
+        kept_elevation.push(first);
+    }
     // in free space the cut is a full circle (-90..270): join its ends
     if let Some(&first) = elevation.first().filter(|_| !grounded) {
         elevation.push(first);
@@ -121,7 +164,8 @@ fn patterns(ui: &mut Ui, r: &FreqResult, grounded: bool) {
             ui.label(format!("Azimuth at {:.0}° elevation", 90.0 - theta));
             let plot = Polar {
                 points: &azimuth,
-                max_dbi: peak.gain_dbi,
+                kept: &kept_azimuth,
+                max_dbi,
                 half: false,
                 labels: ["x", "y", "-x"],
             };
@@ -131,7 +175,8 @@ fn patterns(ui: &mut Ui, r: &FreqResult, grounded: bool) {
             ui.label(format!("Elevation through azimuth {:.0}°", phi % 360.0));
             let plot = Polar {
                 points: &elevation,
-                max_dbi: peak.gain_dbi,
+                kept: &kept_elevation,
+                max_dbi,
                 half: grounded,
                 labels: ["front", "up", "back"],
             };
@@ -165,7 +210,8 @@ pub fn plots(app: &mut App, ui: &mut Ui) {
         return;
     };
     let solved = &outcome.job.antenna;
-    patterns(ui, &analysis.convergence.fine, solved.is_grounded());
+    let kept = app.kept.as_ref();
+    patterns(ui, &analysis.convergence.fine, kept, solved.is_grounded());
     ui.separator();
     let mut described = solved.clone();
     // a new station must not be laid over the previous antenna's sweep
@@ -187,7 +233,7 @@ pub fn plots(app: &mut App, ui: &mut Ui) {
             if app.show_smith {
                 smith::show(ui, sweep, &described, outcome.job.freq_mhz);
             } else {
-                sweep_view::show(ui, sweep, &described, &outcome.job);
+                sweep_view::show(ui, sweep, &described, &outcome.job, app.kept.as_ref());
             }
         }
         Err(e) => {

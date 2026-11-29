@@ -2,8 +2,10 @@
 
 mod app;
 mod budget_view;
+mod compare;
 mod form;
 mod loads;
+mod optimise;
 mod polar;
 mod preview;
 mod results;

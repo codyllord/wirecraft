@@ -19,6 +19,8 @@ fn on_circle(centre: Pos2, r: f32, angle_deg: f64) -> Pos2 {
 pub struct Polar<'a> {
     /// (angle in degrees counterclockwise from the right, dBi)
     pub points: &'a [(f64, f64)],
+    /// A second curve to compare with, drawn grey. May be empty.
+    pub kept: &'a [(f64, f64)],
     pub max_dbi: f64,
     /// Draw only the upper half (over ground).
     pub half: bool,
@@ -66,15 +68,18 @@ impl Polar<'_> {
             let at = on_circle(centre, r + 3.0, angle);
             painter.text(at, anchor, label, font.clone(), text);
         }
-        let curve: Vec<Pos2> = self
-            .points
-            .iter()
-            .map(|&(angle, gain)| on_circle(centre, r * radius(gain, self.max_dbi) as f32, angle))
-            .collect();
-        painter.add(Shape::line(
-            curve,
-            Stroke::new(2.0, Color32::from_rgb(240, 140, 40)),
-        ));
+        let curve = |points: &[(f64, f64)]| -> Vec<Pos2> {
+            points
+                .iter()
+                .map(|&(angle, gain)| {
+                    on_circle(centre, r * radius(gain, self.max_dbi) as f32, angle)
+                })
+                .collect()
+        };
+        let grey = ui.visuals().weak_text_color();
+        painter.add(Shape::line(curve(self.kept), Stroke::new(1.5, grey)));
+        let orange = Color32::from_rgb(240, 140, 40);
+        painter.add(Shape::line(curve(self.points), Stroke::new(2.0, orange)));
     }
 }
 

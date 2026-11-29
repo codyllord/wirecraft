@@ -1,0 +1,9 @@
+[package]
+name = "opt"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+model = { path = "../model" }
+nec = { path = "../nec" }

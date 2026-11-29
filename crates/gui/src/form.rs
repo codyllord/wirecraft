@@ -1,7 +1,7 @@
 //! The left panel: what antenna, at what frequency, over what.
 
 use crate::app::{App, Source};
-use crate::loads;
+use crate::{loads, optimise};
 use egui::{ComboBox, DragValue, Ui};
 use model::{Field, Ground, Kind, Template};
 
@@ -142,6 +142,10 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         changed |= ui.add(drag.suffix(" %")).changed();
     });
     app.span = percent / 100.0;
+    if matches!(app.source, Source::Template(_)) {
+        ui.separator();
+        egui::CollapsingHeader::new("Optimise").show(ui, |ui| changed |= optimise::show(app, ui));
+    }
     ui.separator();
     changed |= loads::show(ui, &app.antenna(), &mut app.loads, app.freq_mhz);
     ui.separator();
