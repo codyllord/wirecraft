@@ -1,8 +1,9 @@
 //! Application state, and the link between edits and the solver.
 
+use crate::compare::Kept;
 use crate::station::Station;
 use crate::worker::{Job, Outcome, Worker};
-use crate::{form, preview, results};
+use crate::{form, optimise, preview, results};
 use model::{Antenna, Ground, Kind, Load, Template};
 
 const START_FREQ_MHZ: f64 = 14.1;
@@ -23,6 +24,8 @@ pub struct App {
     /// Coils and traps, for a template or a file alike.
     pub loads: Vec<Load>,
     pub show_smith: bool,
+    pub optimiser: optimise::Optimiser,
+    pub kept: Option<Kept>,
     pub path: String,
     pub file_note: String,
     pub view: preview::View,
@@ -46,6 +49,8 @@ impl App {
             station: Station::default(),
             loads: Vec::new(),
             show_smith: false,
+            optimiser: optimise::Optimiser::default(),
+            kept: None,
             path: "antenna.toml".into(),
             file_note: String::new(),
             view: preview::View::default(),

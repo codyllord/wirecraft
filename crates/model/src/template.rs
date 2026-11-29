@@ -145,6 +145,26 @@ impl Template {
         }
     }
 
+    /// The lengths an optimiser may change, in the order the form shows them.
+    pub fn lengths_mut(&mut self) -> Vec<(&'static str, &mut f64)> {
+        self.fields()
+            .into_iter()
+            .filter_map(|field| match field {
+                Field::Metres(label, value) => Some((label, value)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Indices into `lengths_mut` worth varying by default: those that tune, not mounting
+    /// heights.
+    pub fn tuning_lengths(&self) -> &'static [usize] {
+        match self.kind() {
+            Kind::Dipole | Kind::Vertical | Kind::Efhw => &[0],
+            Kind::Yagi => &[0, 1, 2],
+        }
+    }
+
     pub fn fields(&mut self) -> Vec<Field<'_>> {
         use Field::{Count, Metres, Millimetres};
         match self {
