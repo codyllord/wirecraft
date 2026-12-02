@@ -31,10 +31,26 @@ Status: early, but working. Developed on Linux; CI also builds and tests on macO
 
 ## Download
 
-Prebuilt Linux (x86_64) and macOS (Apple Silicon) builds, with the NEC engine included, are on
-the [releases page](https://github.com/codyllord/wirecraft/releases). Unpack and run
-`wirecraft-gui`. The macOS app is not signed by Apple: open it the first time with
-right-click → Open. Other platforms: build from source below.
+Prebuilt builds with the NEC engine included are on the
+[releases page](https://github.com/codyllord/wirecraft/releases). No Rust or build tools needed.
+
+- **Linux (x86_64):** `tar xzf wirecraft-*-linux-x86_64.tar.gz`, then `./wirecraft-gui` in the
+  unpacked folder. Needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 and later)
+  and an X11 or Wayland desktop with OpenGL.
+- **macOS (Apple Silicon, macOS 11 or later):** unzip and move `wirecraft.app` wherever you
+  like. It is not signed by Apple, so open it the first time with right-click → Open → Open, or
+  run `xattr -dr com.apple.quarantine wirecraft.app`. The command line tool is in `cli/`.
+- **Intel Macs, Windows, other Linux CPUs:** build from source below. Windows is untested.
+
+Each archive has the example projects. From the unpacked folder (`cli/` on macOS):
+
+```sh
+./wirecraft run examples/dipole-20m.toml --freq 14.1
+./wirecraft --help
+```
+
+`SHA256SUMS` on the release page lists checksums (`sha256sum -c SHA256SUMS --ignore-missing`).
+Changes between versions: [CHANGELOG.md](CHANGELOG.md).
 
 ## Build from source
 
@@ -139,6 +155,19 @@ Assumptions to keep in mind:
 - The transformer is an ideal ratio plus a fixed loss; 1 dB is assumed until you give one.
 - A measured impedance replaces the simulated one, only within 0.5% of its frequency.
 - The coax does not radiate: no common-mode current.
+
+## Known limitations
+
+- **End-fed antennas:** feed impedance does not converge as the wire is meshed finer, so
+  impedance and SWR for end-feds are shown with a warning. Pattern and efficiency are stable.
+  A measured impedance (`[measured]`, or the checkbox in the app) replaces the simulated one.
+- **Closing the app mid-solve** can leave a `nec2++` process and its temporary folder behind.
+- **NEC-2 limits apply:** thin wires only, no surface patches in decks, ground modelled as a
+  plane (no buried radials).
+- The optimiser finds a nearby improvement, not a global best.
+
+Bugs and ideas: [GitHub issues](https://github.com/codyllord/wirecraft/issues). Please include
+`wirecraft --version` and the project file.
 
 ## License
 
