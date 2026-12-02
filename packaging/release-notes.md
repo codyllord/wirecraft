@@ -12,3 +12,5 @@ signed by Apple, so the first launch needs right-click → Open → Open (or run
 The `nec2++` engine is necpp 2.3.5 (GPL-2.0-or-later), a separate program run by wirecraft.
 Its exact source is attached here as `necpp-2.3.5-source.tar.gz`; see `THIRD-PARTY.md`.
 `SHA256SUMS` lists checksums for every file.
+
+Changes in this version: see CHANGELOG.md.

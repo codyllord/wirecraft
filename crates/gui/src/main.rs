@@ -20,9 +20,16 @@ mod worker;
 
 fn main() -> eframe::Result {
     let file = std::env::args().nth(1);
-    if matches!(file.as_deref(), Some("-h" | "--help")) {
-        println!("usage: wirecraft-gui [project.toml | deck.nec]");
-        return Ok(());
+    match file.as_deref() {
+        Some("-h" | "--help") => {
+            println!("usage: wirecraft-gui [project.toml | deck.nec]");
+            return Ok(());
+        }
+        Some("-V" | "--version") => {
+            println!("wirecraft-gui {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        _ => {}
     }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
