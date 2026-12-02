@@ -1,0 +1,58 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        # 22.04 keeps the Linux binaries' glibc requirement low (2.35)
+        os: [ubuntu-22.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the tag matches the crate version
+        run: |
+          want="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          [ "$want" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME but Cargo.toml says $want"; exit 1; }
+      - name: Install cmake (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y cmake g++
+      - uses: dtolnay/rust-toolchain@stable
+      - run: scripts/build-necpp.sh
+      - run: cargo test --workspace --release
+      - run: cargo build --workspace --release
+      - run: scripts/package-release.sh "${GITHUB_REF_NAME#v}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.os }}
+          path: dist/*
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: necpp source (GPL requires it to ship with the binaries)
+        run: |
+          commit=$(sed -n 's/^COMMIT=//p' scripts/build-necpp.sh)
+          git clone -q https://github.com/tmolteno/necpp necpp
+          git -C necpp archive --prefix=necpp-2.3.5/ -o "$PWD/dist/necpp-2.3.5-source.tar.gz" "$commit"
+      - name: Checksums
+        run: cd dist && sha256sum * > SHA256SUMS
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --title "wirecraft $GITHUB_REF_NAME" --notes-file packaging/release-notes.md

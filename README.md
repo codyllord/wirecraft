@@ -11,6 +11,8 @@ wires, then read off impedance, SWR across the band, gain, polar cuts and a 3D p
 budget follows the power through coax, transformer, tuner, traps and ground loss, so "how much
 actually gets radiated?" has a number.
 
+![A 3-element 20 m Yagi: 3D pattern, polar cuts, SWR sweep and power budget](docs/images/main.png)
+
 Features:
 - Templates with live recompute as you drag dimensions; a free wire editor with undo
 - SWR sweep, Smith chart, polar plots, 3D pattern surface and current distribution
@@ -22,7 +24,19 @@ Features:
 
 Status: early, but working. Developed on Linux; CI also builds and tests on macOS.
 
-## Install
+<p>
+<img src="docs/images/pattern-3d.png" alt="Large 3D pattern view of the Yagi" width="49%">
+<img src="docs/images/efhw-budget.png" alt="A 40 m end-fed half wave with 15 m of RG-8X and a 49:1 unun: where the 100 W goes, flagged where the end-fed impedance has not converged" width="49%">
+</p>
+
+## Download
+
+Prebuilt Linux (x86_64) and macOS (Apple Silicon) builds, with the NEC engine included, are on
+the [releases page](https://github.com/codyllord/wirecraft/releases). Unpack and run
+`wirecraft-gui`. The macOS app is not signed by Apple: open it the first time with
+right-click → Open. Other platforms: build from source below.
+
+## Build from source
 
 You need a Rust toolchain (`rustup`), `git`, `cmake` and a C++ compiler.
 
@@ -40,9 +54,11 @@ cargo run --release -p wirecraft-cli -- run examples/dipole-20m.toml --freq 14.1
 # also: check, sweep, deck. --engine /usr/bin/nec2c cross-checks against another engine
 ```
 
-`cargo test` runs the test suite (it needs the engine). `WIRECRAFT_NEC_ENGINE` points at a
-different engine binary; `WIRECRAFT_NECPP_PREFIX` changes where the build script installs
-(set both together).
+`cargo test` runs the test suite (it needs the engine). The engine is looked for in this
+order: `WIRECRAFT_NEC_ENGINE`, a `nec2++` beside the program (as in the release archives), then
+where the build script installs it. `WIRECRAFT_NECPP_PREFIX` changes that install location
+(set both together). `scripts/package-release.sh <version>` builds a release archive for the
+machine it runs on.
 
 ## Layout
 
