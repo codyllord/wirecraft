@@ -1,8 +1,13 @@
 [package]
-name = "model"
-version = "0.1.0"
-edition = "2021"
+name = "wirecraft-model"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
 publish = false
+
+[lib]
+name = "model"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

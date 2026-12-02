@@ -334,16 +334,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
-name = "cli"
-version = "0.1.0"
-dependencies = [
- "clap",
- "model",
- "nec",
- "rf",
-]
-
-[[package]]
 name = "clipboard-win"
 version = "5.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -964,19 +954,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "gui"
-version = "0.1.0"
-dependencies = [
- "eframe",
- "egui",
- "egui_plot",
- "model",
- "nec",
- "opt",
- "rf",
-]
-
-[[package]]
 name = "guillotiere"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1284,14 +1261,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "model"
-version = "0.1.0"
-dependencies = [
- "serde",
- "toml",
-]
-
-[[package]]
 name = "moxcms"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1366,13 +1335,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee6cda3051665f1fb8d9e08fc35c96d5a244fb1be711a03b71118828afc9a873"
 dependencies = [
  "jni-sys 0.3.1",
-]
-
-[[package]]
-name = "nec"
-version = "0.1.0"
-dependencies = [
- "model",
 ]
 
 [[package]]
@@ -1729,14 +1691,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
-name = "opt"
-version = "0.1.0"
-dependencies = [
- "model",
- "nec",
-]
-
-[[package]]
 name = "orbclient"
 version = "0.3.55"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2007,14 +1961,6 @@ name = "renderdoc-sys"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
-
-[[package]]
-name = "rf"
-version = "0.1.0"
-dependencies = [
- "model",
- "num-complex",
-]
 
 [[package]]
 name = "rustc-hash"
@@ -3011,6 +2957,60 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "wirecraft-cli"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "wirecraft-model",
+ "wirecraft-nec",
+ "wirecraft-rf",
+]
+
+[[package]]
+name = "wirecraft-gui"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "egui",
+ "egui_plot",
+ "wirecraft-model",
+ "wirecraft-nec",
+ "wirecraft-opt",
+ "wirecraft-rf",
+]
+
+[[package]]
+name = "wirecraft-model"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "toml",
+]
+
+[[package]]
+name = "wirecraft-nec"
+version = "0.1.0"
+dependencies = [
+ "wirecraft-model",
+]
+
+[[package]]
+name = "wirecraft-opt"
+version = "0.1.0"
+dependencies = [
+ "wirecraft-model",
+ "wirecraft-nec",
+]
+
+[[package]]
+name = "wirecraft-rf"
+version = "0.1.0"
+dependencies = [
+ "num-complex",
+ "wirecraft-model",
 ]
 
 [[package]]

@@ -1,20 +1,60 @@
-# antenna-studio: design ham antennas, view their patterns, account for every lost watt
+# wirecraft
 
-Runs on: a Linux desktop, by hand. No service, cron or port. Status: phases 0-6 (desktop app with wire editor, optimiser, 3D pattern and current, power budget; command line).
-Deploy: none; `cargo run` from this checkout.
-Config & secrets: no secrets. `ANTENNA_NEC_ENGINE` overrides the engine path,
-`ANTENNA_NECPP_PREFIX` the install prefix used by the build script (set both together).
-Operate:
-- One-time setup: `sudo apt install cmake g++`, then `scripts/build-necpp.sh`
-- Check: `cargo test` (needs the engine)
-- App: `cargo run --release -p gui` (optionally `-- examples/efhw-40m.toml`). Needs a desktop.
-- Command line: `cargo run -p cli -- run examples/dipole-20m.toml --freq 14.1`
-  (also `check`, `sweep`, `deck`; `--engine /usr/bin/nec2c` to cross-check)
+Design wire antennas for ham radio, see their radiation patterns, and account for every lost watt
+between the transmitter and the far field.
 
-Layout: `crates/model` (antenna, project files, mesh, geometry rules), `crates/nec` (deck,
-engine subprocess, parser, convergence and average gain checks), `crates/cli` (the `antenna`
-command), `crates/rf` (coax, line math, power budget), `crates/opt` (optimiser), `crates/gui` (the `antenna-studio` app). Example project files are in `examples/`.
-Plan: [docs/plan.md](docs/plan.md). Findings: [docs/phase0.md](docs/phase0.md).
+wirecraft is a desktop app (and a command line tool) built on the NEC-2 method-of-moments
+engine. Start from a template (dipole, vertical, end-fed half-wave, Yagi) or draw your own
+wires, then read off impedance, SWR across the band, gain, polar cuts and a 3D pattern. A power
+budget follows the power through coax, transformer, tuner, traps and ground loss, so "how much
+actually gets radiated?" has a number.
+
+Features:
+- Templates with live recompute as you drag dimensions; a free wire editor with undo
+- SWR sweep, Smith chart, polar plots, 3D pattern surface and current distribution
+- Real, perfect or free-space ground
+- Coax library, baluns/ununs, L/pi/T tuner networks, loading coils and traps with Q
+- Optimiser for resonance, SWR, gain or front-to-back, with an A/B overlay
+- NEC deck (`.nec`) import and export
+- Every result solved twice on two meshes, flagged when it has not converged
+
+Status: early, but working. Developed on Linux; CI also builds and tests on macOS.
+
+## Install
+
+You need a Rust toolchain (`rustup`), `git`, `cmake` and a C++ compiler.
+
+```sh
+# Debian/Ubuntu: sudo apt install cmake g++     macOS: xcode-select --install && brew install cmake
+git clone https://github.com/OWNER/wirecraft && cd wirecraft
+scripts/build-necpp.sh          # builds the NEC engine (necpp 2.3.5) into ~/.local/opt
+cargo run --release -p wirecraft-gui -- examples/efhw-40m.toml
+```
+
+The command line tool:
+
+```sh
+cargo run --release -p wirecraft-cli -- run examples/dipole-20m.toml --freq 14.1
+# also: check, sweep, deck. --engine /usr/bin/nec2c cross-checks against another engine
+```
+
+`cargo test` runs the test suite (it needs the engine). `WIRECRAFT_NEC_ENGINE` points at a
+different engine binary; `WIRECRAFT_NECPP_PREFIX` changes where the build script installs
+(set both together).
+
+## Layout
+
+| crate | job |
+|---|---|
+| `crates/model` | antenna description, project files, meshing, geometry rules |
+| `crates/nec` | deck writer, engine subprocess, listing parser, convergence and average-gain checks |
+| `crates/rf` | coax, transmission line math, power budget, tuners |
+| `crates/opt` | optimiser |
+| `crates/cli` | the `wirecraft` command |
+| `crates/gui` | the `wirecraft-gui` desktop app |
+
+Example projects are in `examples/`. Plan: [docs/plan.md](docs/plan.md). Engine validation
+notes: [docs/phase0.md](docs/phase0.md).
 
 ## Project files
 
@@ -81,3 +121,9 @@ Assumptions to keep in mind:
 - The transformer is an ideal ratio plus a fixed loss; 1 dB is assumed until you give one.
 - A measured impedance replaces the simulated one, only within 0.5% of its frequency.
 - The coax does not radiate: no common-mode current.
+
+## License
+
+Licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your
+option. The NEC engine (necpp) is GPL and is run as a separate program; it is not part of this
+repository.

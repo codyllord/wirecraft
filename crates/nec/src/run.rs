@@ -12,9 +12,9 @@ const TIMEOUT_PER_POINT: Duration = Duration::from_secs(1);
 /// Where scripts/build-necpp.sh installs, relative to $HOME.
 const NECPP_UNDER_HOME: &str = ".local/opt/necpp-2.3.5/bin/nec2++";
 
-/// `$ANTENNA_NEC_ENGINE`, else the pinned necpp build.
+/// `$WIRECRAFT_NEC_ENGINE`, else the pinned necpp build.
 pub fn default_engine() -> PathBuf {
-    match std::env::var_os("ANTENNA_NEC_ENGINE") {
+    match std::env::var_os("WIRECRAFT_NEC_ENGINE") {
         Some(path) => path.into(),
         None => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(NECPP_UNDER_HOME),
     }

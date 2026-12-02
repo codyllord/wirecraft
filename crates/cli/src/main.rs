@@ -10,9 +10,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 #[derive(Parser)]
-#[command(name = "antenna", about = "Analyse a wire antenna with NEC-2")]
+#[command(name = "wirecraft", about = "Analyse a wire antenna with NEC-2")]
 struct Cli {
-    /// NEC-2 engine to run [default: $ANTENNA_NEC_ENGINE or the pinned necpp]
+    /// NEC-2 engine to run [default: $WIRECRAFT_NEC_ENGINE or the pinned necpp]
     #[arg(long, global = true)]
     engine: Option<PathBuf>,
     #[command(subcommand)]

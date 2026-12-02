@@ -69,7 +69,7 @@ fn efhw_40m_pattern_converges_but_impedance_does_not() {
 }
 
 fn exit_code(args: &[&str]) -> Option<i32> {
-    Command::new(env!("CARGO_BIN_EXE_antenna"))
+    Command::new(env!("CARGO_BIN_EXE_wirecraft"))
         .args(args)
         .output()
         .unwrap()
@@ -95,7 +95,7 @@ fn exit_codes() {
     let no_power = ["run", dipole, "--freq", "14", "--power", "0"];
     assert_eq!(exit_code(&no_power), Some(2));
     // a deck we write can be read back
-    let deck = Command::new(env!("CARGO_BIN_EXE_antenna"))
+    let deck = Command::new(env!("CARGO_BIN_EXE_wirecraft"))
         .args(["deck", dipole, "--freq", "14.2"])
         .output()
         .unwrap()
