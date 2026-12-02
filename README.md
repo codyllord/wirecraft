@@ -26,7 +26,7 @@ You need a Rust toolchain (`rustup`), `git`, `cmake` and a C++ compiler.
 
 ```sh
 # Debian/Ubuntu: sudo apt install cmake g++     macOS: xcode-select --install && brew install cmake
-git clone https://github.com/OWNER/wirecraft && cd wirecraft
+git clone https://github.com/codyllord/wirecraft && cd wirecraft
 scripts/build-necpp.sh          # builds the NEC engine (necpp 2.3.5) into ~/.local/opt
 cargo run --release -p wirecraft-gui -- examples/efhw-40m.toml
 ```
