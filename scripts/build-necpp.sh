@@ -41,7 +41,9 @@ main() {
     cmake -S "$work/src" -B "$work/build" -DCMAKE_BUILD_TYPE=Release \
         -DNECPP_BUILD_TESTS=OFF -DBUILD_SHARED_LIBS=OFF
     cmake --build "$work/build" --target nec2++ -j "$(nproc 2>/dev/null || sysctl -n hw.ncpu)"
-    install -D -m 755 "$(find "$work/build" -type f -name 'nec2++' | head -1)" "$PREFIX/bin/nec2++"
+    # no install -D: BSD install (macOS) reads -D as a destdir
+    mkdir -p "$PREFIX/bin"
+    install -m 755 "$(find "$work/build" -type f -name 'nec2++' | head -1)" "$PREFIX/bin/nec2++"
     echo "installed $PREFIX/bin/nec2++"
 }
 
