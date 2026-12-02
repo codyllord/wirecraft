@@ -44,6 +44,7 @@ main() {
     # no install -D: BSD install (macOS) reads -D as a destdir
     mkdir -p "$PREFIX/bin"
     install -m 755 "$(find "$work/build" -type f -name 'nec2++' | head -1)" "$PREFIX/bin/nec2++"
+    install -m 644 "$work/src/COPYING" "$PREFIX/COPYING"
     echo "installed $PREFIX/bin/nec2++"
 }
 

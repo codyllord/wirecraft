@@ -12,12 +12,34 @@ const TIMEOUT_PER_POINT: Duration = Duration::from_secs(1);
 /// Where scripts/build-necpp.sh installs, relative to $HOME.
 const NECPP_UNDER_HOME: &str = ".local/opt/necpp-2.3.5/bin/nec2++";
 
-/// `$WIRECRAFT_NEC_ENGINE`, else the pinned necpp build.
+/// Engine file name, as shipped beside the app in a release archive.
+const BUNDLED: &str = if cfg!(windows) {
+    "nec2++.exe"
+} else {
+    "nec2++"
+};
+
+/// `$WIRECRAFT_NEC_ENGINE`, else nec2++ beside this executable (a release
+/// archive or macOS app bundle), else the pinned necpp build.
 pub fn default_engine() -> PathBuf {
-    match std::env::var_os("WIRECRAFT_NEC_ENGINE") {
-        Some(path) => path.into(),
-        None => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(NECPP_UNDER_HOME),
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    pick_engine(
+        std::env::var_os("WIRECRAFT_NEC_ENGINE").map(PathBuf::from),
+        exe_dir.as_deref(),
+        std::env::var_os("HOME").map(PathBuf::from),
+    )
+}
+
+fn pick_engine(env: Option<PathBuf>, exe_dir: Option<&Path>, home: Option<PathBuf>) -> PathBuf {
+    if let Some(path) = env {
+        return path;
     }
+    if let Some(bundled) = exe_dir.map(|d| d.join(BUNDLED)).filter(|p| p.is_file()) {
+        return bundled;
+    }
+    home.unwrap_or_default().join(NECPP_UNDER_HOME)
 }
 
 fn wait(
@@ -101,4 +123,28 @@ fn run_in(
         return Err(Error::Engine(format!("engine failed: {status}")));
     }
     parse(&listing)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn engine_lookup_order() {
+        let dir = std::env::temp_dir().join(format!("wirecraft-pick-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let home = Some(PathBuf::from("/home/x"));
+        let pinned = PathBuf::from("/home/x").join(NECPP_UNDER_HOME);
+        // nothing beside the exe: the pinned build
+        assert_eq!(pick_engine(None, Some(&dir), home.clone()), pinned);
+        std::fs::write(dir.join(BUNDLED), "").unwrap();
+        // bundled engine wins over the pinned build, env wins over both
+        assert_eq!(
+            pick_engine(None, Some(&dir), home.clone()),
+            dir.join(BUNDLED)
+        );
+        let env = PathBuf::from("/opt/nec2c");
+        assert_eq!(pick_engine(Some(env.clone()), Some(&dir), home), env);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

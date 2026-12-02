@@ -37,3 +37,5 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      - name: Package (checks the release path before a tag does)
+        run: cargo build --workspace --release && scripts/package-release.sh 0.0.0-ci
