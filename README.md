@@ -1,5 +1,7 @@
 # wirecraft
 
+[![CI](https://github.com/codyllord/wirecraft/actions/workflows/ci.yml/badge.svg)](https://github.com/codyllord/wirecraft/actions/workflows/ci.yml)
+
 Design wire antennas for ham radio, see their radiation patterns, and account for every lost watt
 between the transmitter and the far field.
 
