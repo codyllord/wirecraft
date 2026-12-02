@@ -1,6 +1,6 @@
-# gui: the `antenna-studio` desktop app
+# wirecraft-gui: the `wirecraft-gui` desktop app
 
-Runs on: a Linux desktop (X11 or Wayland), by hand.
+Runs on: a Linux (X11 or Wayland) or macOS desktop, by hand.
 Deploy: none.
-Config & secrets: none. Optional argument: a project file. `ANTENNA_NEC_ENGINE` or the pinned necpp.
-Operate: `cargo run --release -p gui -- examples/efhw-40m.toml`; `cargo test -p gui`.
+Config & secrets: none. Optional argument: a project file. `WIRECRAFT_NEC_ENGINE` or the pinned necpp.
+Operate: `cargo run --release -p wirecraft-gui -- examples/efhw-40m.toml`; `cargo test -p wirecraft-gui`.

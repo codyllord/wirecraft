@@ -1,18 +1,20 @@
 [package]
-name = "gui"
-version = "0.1.0"
-edition = "2021"
+name = "wirecraft-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
 publish = false
 
 [[bin]]
-name = "antenna-studio"
+name = "wirecraft-gui"
 path = "src/main.rs"
 
 [dependencies]
 eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
 egui = "0.37"
 egui_plot = "0.38"
-model = { path = "../model" }
-nec = { path = "../nec" }
-opt = { path = "../opt" }
-rf = { path = "../rf" }
+model = { package = "wirecraft-model", path = "../model" }
+nec = { package = "wirecraft-nec", path = "../nec" }
+opt = { package = "wirecraft-opt", path = "../opt" }
+rf = { package = "wirecraft-rf", path = "../rf" }

@@ -1,9 +1,14 @@
 [package]
-name = "rf"
-version = "0.1.0"
-edition = "2021"
+name = "wirecraft-rf"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
 publish = false
 
+[lib]
+name = "rf"
+
 [dependencies]
-model = { path = "../model" }
+model = { package = "wirecraft-model", path = "../model" }
 num-complex = "0.4"

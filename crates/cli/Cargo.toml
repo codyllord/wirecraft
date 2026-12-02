@@ -1,15 +1,17 @@
 [package]
-name = "cli"
-version = "0.1.0"
-edition = "2021"
+name = "wirecraft-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
 publish = false
 
 [[bin]]
-name = "antenna"
+name = "wirecraft"
 path = "src/main.rs"
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
-model = { path = "../model" }
-nec = { path = "../nec" }
-rf = { path = "../rf" }
+model = { package = "wirecraft-model", path = "../model" }
+nec = { package = "wirecraft-nec", path = "../nec" }
+rf = { package = "wirecraft-rf", path = "../rf" }
