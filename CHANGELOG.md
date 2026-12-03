@@ -9,6 +9,8 @@
 - `load_design` takes the project text itself, so a design survives a server restart and
   works when the server runs on another machine; path errors name the server's host
 - `render_design` side and end views follow the antenna's longest horizontal wire
+- `view_design`: an interactive 3D view in clients with MCP Apps (Claude Desktop): drag to
+  turn, zoom, side/end/top, pattern and current overlays
 - Salt water added to the ground presets
 
 ## 0.1.0 (2026-12-01)

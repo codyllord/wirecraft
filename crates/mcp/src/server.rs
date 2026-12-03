@@ -5,6 +5,7 @@ use crate::text;
 use rmcp::handler::server::router::prompt::PromptRouter;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
+use rmcp::model::MetaObject;
 use rmcp::model::{
     CallToolResult, ContentBlock, ListResourcesResult, PaginatedRequestParams, PromptMessage,
     ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
@@ -114,6 +115,37 @@ pub struct RenderArgs {
     pub save_to: Option<String>,
     /// Also return the SVG text, e.g. to put in an artifact. Default false.
     pub include_svg: Option<bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct ViewArgs {
+    pub design_id: String,
+    /// Show the radiation pattern and wire currents at this frequency, MHz. Left out,
+    /// the view shows the geometry only.
+    pub freq_mhz: Option<f64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct OverlayArgs {
+    pub design_id: String,
+    pub freq_mhz: f64,
+}
+
+fn meta(value: serde_json::Value) -> MetaObject {
+    match value {
+        serde_json::Value::Object(o) => MetaObject(o),
+        _ => MetaObject(Default::default()),
+    }
+}
+
+/// The interactive viewer is this tool's MCP Apps view.
+fn viewer_meta() -> MetaObject {
+    meta(serde_json::json!({"ui": {"resourceUri": crate::viewer::URI}}))
+}
+
+/// Called by the viewer page only; hosts keep it from the model.
+fn viewer_only_meta() -> MetaObject {
+    meta(serde_json::json!({"ui": {"resourceUri": crate::viewer::URI, "visibility": ["app"]}}))
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -295,6 +327,82 @@ impl Wirecraft {
     }
 
     #[tool(
+        description = "Interactive 3D view of a design, shown to the user in the chat by \
+        clients that support MCP Apps: drag to turn, scroll to zoom, side/end/top buttons, \
+        and the radiation pattern and wire currents at freq_mhz. You do not see it \
+        yourself: use render_design for a picture you can look at, and for clients without \
+        MCP Apps. Instant; with freq_mhz the view runs one solve.",
+        meta = viewer_meta()
+    )]
+    async fn view_design(
+        &self,
+        Parameters(p): Parameters<ViewArgs>,
+    ) -> Result<CallToolResult, String> {
+        let d = self.get(&p.design_id)?;
+        if let Some(f) = p.freq_mhz {
+            if !(f.is_finite() && (0.1..=3000.0).contains(&f)) {
+                return Err(format!("frequency {f} MHz is outside 0.1..3000 MHz"));
+            }
+        }
+        let scene = crate::viewer::scene(&p.design_id, &d.antenna, p.freq_mhz);
+        let overlay = p.freq_mhz.map_or(String::new(), |f| {
+            format!(", with its radiation pattern and currents at {f} MHz")
+        });
+        let summary = format!(
+            "Showing {} ({}) in the interactive viewer{overlay}. Clients without MCP Apps \
+             show nothing: use render_design for a picture instead.",
+            d.antenna.name, p.design_id
+        );
+        let mut result = CallToolResult::success(vec![ContentBlock::text(summary)]);
+        result.structured_content = Some(serde_json::to_value(&scene).map_err(|e| e.to_string())?);
+        Ok(result)
+    }
+
+    #[tool(
+        description = "For the wirecraft viewer page only: pattern surface and current \
+        curves of a design at a frequency.",
+        meta = viewer_only_meta()
+    )]
+    async fn viewer_overlay(
+        &self,
+        Parameters(p): Parameters<OverlayArgs>,
+    ) -> Result<CallToolResult, String> {
+        let d = self.get(&p.design_id)?;
+        let engine = self.engine.clone();
+        let overlay = blocking(move || {
+            let freq = p.freq_mhz;
+            if !(freq.is_finite() && (0.1..=3000.0).contains(&freq)) {
+                return Err(format!("frequency {freq} MHz is outside 0.1..3000 MHz"));
+            }
+            let mesh = model::Mesh::new(&d.antenna, freq);
+            let errors: Vec<String> = model::check(&d.antenna, &mesh, freq)
+                .into_iter()
+                .filter(|i| i.severity == model::Severity::Error)
+                .map(|i| i.to_string())
+                .collect();
+            if !errors.is_empty() {
+                return Err(errors.join("; "));
+            }
+            let c = nec::converge(&engine, &d.antenna, freq).map_err(|e| e.to_string())?;
+            crate::viewer::overlay(&d.antenna, &c.fine, c.pattern_ok())
+        })
+        .await?;
+        let text = format!(
+            "pattern and currents at {} MHz ({})",
+            overlay.freq_mhz,
+            if overlay.reliable {
+                "converged"
+            } else {
+                "NOT converged"
+            }
+        );
+        let mut result = CallToolResult::success(vec![ContentBlock::text(text)]);
+        result.structured_content =
+            Some(serde_json::to_value(&overlay).map_err(|e| e.to_string())?);
+        Ok(result)
+    }
+
+    #[tool(
         description = "A picture of a design, drawn as the desktop app's 3D view: wires, \
         feed point, wire lengths, heights above ground, ground grid and a 1.75 m person for \
         scale. Views: oblique (default), side (shows slope and heights), end, top (layout on \
@@ -409,7 +517,10 @@ impl ServerHandler for Wirecraft {
     ) -> Result<ListResourcesResult, ErrorData> {
         let limits = Resource::new(text::LIMITS_URI, "limits")
             .with_description("What wirecraft's results do not cover. Read before advising.");
-        Ok(ListResourcesResult::with_all_items(vec![limits]))
+        let mut viewer = Resource::new(crate::viewer::URI, "viewer")
+            .with_description("Interactive 3D view used by view_design (MCP Apps).");
+        viewer.mime_type = Some(crate::viewer::MIME.into());
+        Ok(ListResourcesResult::with_all_items(vec![limits, viewer]))
     }
 
     async fn read_resource(
@@ -417,6 +528,15 @@ impl ServerHandler for Wirecraft {
         request: ReadResourceRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
+        if request.uri == crate::viewer::URI {
+            let page = ResourceContents::TextResourceContents {
+                uri: crate::viewer::URI.into(),
+                mime_type: Some(crate::viewer::MIME.into()),
+                text: crate::viewer::HTML.into(),
+                meta: Some(meta(serde_json::json!({"ui": {"prefersBorder": false}}))),
+            };
+            return Ok(ReadResourceResult::new(vec![page]).into());
+        }
         if request.uri != text::LIMITS_URI {
             return Err(ErrorData::resource_not_found(
                 format!("no resource {}", request.uri),

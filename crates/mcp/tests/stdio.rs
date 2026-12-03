@@ -259,6 +259,49 @@ fn renders_come_back_as_png_and_save_without_overwriting() {
 }
 
 #[test]
+fn the_viewer_is_an_mcp_app_with_an_app_only_overlay() {
+    let mut s = Session::start();
+    let tools = s.call("tools/list", json!({}));
+    let meta = |name: &str| {
+        tools["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap()["_meta"]["ui"]
+            .clone()
+    };
+    assert_eq!(meta("view_design")["resourceUri"], "ui://wirecraft/viewer");
+    assert_eq!(meta("viewer_overlay")["visibility"], json!(["app"]));
+    let page = s.call("resources/read", json!({"uri": "ui://wirecraft/viewer"}));
+    let page = &page["contents"][0];
+    assert_eq!(page["mimeType"], "text/html;profile=mcp-app");
+    let html = page["text"].as_str().unwrap();
+    assert!(html.contains("appInfo") && !html.contains("<script src"));
+
+    let d = s
+        .tool(
+            "build_design",
+            json!({"kind": "dipole", "freq_mhz": 14.1, "ground": "average"}),
+        )
+        .unwrap();
+    let id = d["design_id"].as_str().unwrap();
+    let scene = s
+        .tool("view_design", json!({"design_id": id, "freq_mhz": 14.1}))
+        .unwrap();
+    assert_eq!(scene["wires"].as_array().unwrap().len(), 1);
+    assert!(
+        scene.to_string().len() < 8_000,
+        "the model sees this, keep it small"
+    );
+    let o = s
+        .tool("viewer_overlay", json!({"design_id": id, "freq_mhz": 14.1}))
+        .unwrap();
+    assert!(!o["patches"].as_array().unwrap().is_empty() && o["reliable"] == true);
+    assert!(s.tool("view_design", json!({"design_id": "d99"})).is_err());
+}
+
+#[test]
 fn a_design_survives_as_text() {
     let mut s = Session::start();
     let built = s
