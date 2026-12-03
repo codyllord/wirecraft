@@ -1,14 +1,14 @@
 //! The MCP face of `design`: tools, the workflow prompt and the limits resource.
 
-use crate::design::{self, BuildDesign, Cut, Design, Format};
+use crate::design::{self, BuildDesign, Cut, Design, Format, OverlayName, ViewName};
 use crate::text;
 use rmcp::handler::server::router::prompt::PromptRouter;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    ListResourcesResult, PaginatedRequestParams, PromptMessage, ReadResourceRequestParams,
-    ReadResourceResponse, ReadResourceResult, Resource, ResourceContents, Role, ServerCapabilities,
-    ServerConfig,
+    CallToolResult, ContentBlock, ListResourcesResult, PaginatedRequestParams, PromptMessage,
+    ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
+    ResourceContents, Role, ServerCapabilities, ServerConfig,
 };
 use rmcp::service::RequestContext;
 use rmcp::{
@@ -86,6 +86,27 @@ pub struct ExportArgs {
 pub struct Exported {
     pub written_to: Option<String>,
     pub text: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct RenderArgs {
+    pub design_id: String,
+    /// Default oblique, the desktop app's starting 3D angle.
+    pub view: Option<ViewName>,
+    /// Override the turn about the vertical, degrees (oblique is -34).
+    pub turn_deg: Option<f64>,
+    /// Override the tilt, degrees: 0 level, 90 from straight above (oblique is 20).
+    pub tilt_deg: Option<f64>,
+    /// Default none. pattern or current need freq_mhz and cost one solve.
+    pub overlay: Option<OverlayName>,
+    pub freq_mhz: Option<f64>,
+    /// Pixels, 300..2000; default 900 x 600.
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    /// Absolute path ending .png or .svg to also save the picture to. Never overwrites.
+    pub save_to: Option<String>,
+    /// Also return the SVG text, e.g. to put in an artifact. Default false.
+    pub include_svg: Option<bool>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -249,23 +270,86 @@ impl Wirecraft {
         if !path.is_absolute() {
             return Err("path must be absolute".into());
         }
-        write_new(&path, &text)?;
+        write_new(&path, text.as_bytes())?;
         Ok(Json(Exported {
             written_to: Some(path.display().to_string()),
             text: None,
         }))
     }
+
+    #[tool(
+        description = "A picture of a design, drawn as the desktop app's 3D view: wires, \
+        feed point, wire lengths, heights above ground, ground grid and a 1.75 m person for \
+        scale. Views: oblique (default), side (shows slope and heights), end, top (layout on \
+        the ground). Optional overlay of the radiation pattern or wire currents at a \
+        frequency. Returns a PNG; can also save it or return SVG. Instant without an \
+        overlay, one solve with one."
+    )]
+    async fn render_design(
+        &self,
+        Parameters(p): Parameters<RenderArgs>,
+    ) -> Result<CallToolResult, String> {
+        let d = self.get(&p.design_id)?;
+        let save_to = match &p.save_to {
+            Some(s) => {
+                let path = PathBuf::from(s);
+                let kind = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(str::to_lowercase);
+                if !path.is_absolute() || !matches!(kind.as_deref(), Some("png" | "svg")) {
+                    return Err("save_to must be an absolute path ending .png or .svg".into());
+                }
+                Some((path, kind == Some("svg".into())))
+            }
+            None => None,
+        };
+        let request = design::RenderRequest {
+            view: p.view.unwrap_or_default(),
+            turn_deg: p.turn_deg,
+            tilt_deg: p.tilt_deg,
+            overlay: p.overlay.unwrap_or_default(),
+            freq_mhz: p.freq_mhz,
+            width: p.width.unwrap_or(900),
+            height: p.height.unwrap_or(600),
+        };
+        let engine = self.engine.clone();
+        let id = p.design_id.clone();
+        let out = blocking(move || design::render(&engine, &id, &d, &request)).await?;
+        let mut caption = out.caption;
+        if let Some((path, is_svg)) = save_to {
+            let bytes = if is_svg {
+                out.svg.as_bytes()
+            } else {
+                &out.png[..]
+            };
+            write_new(&path, bytes)?;
+            caption.push_str(&format!(" Saved to {}.", path.display()));
+        }
+        use base64::Engine;
+        let mut content = vec![
+            ContentBlock::image(
+                base64::engine::general_purpose::STANDARD.encode(&out.png),
+                "image/png",
+            ),
+            ContentBlock::text(caption),
+        ];
+        if p.include_svg == Some(true) {
+            content.push(ContentBlock::text(out.svg));
+        }
+        Ok(CallToolResult::success(content))
+    }
 }
 
-/// Create `path` with `text`, refusing if it exists.
-fn write_new(path: &Path, text: &str) -> Result<(), String> {
+/// Create `path` with `bytes`, refusing if it exists.
+fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
     let mut f = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(path)
         .map_err(|e| format!("{}: {e}", path.display()))?;
-    f.write_all(text.as_bytes())
+    f.write_all(bytes)
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 

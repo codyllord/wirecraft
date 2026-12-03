@@ -1,6 +1,6 @@
 //! Current along each wire, laid out as points to draw. No drawing here.
 
-use super::scene::{Floor, Point};
+use crate::scene::{Floor, Point};
 use model::{Antenna, Wire};
 use nec::SegmentCurrent;
 

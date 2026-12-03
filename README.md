@@ -88,7 +88,8 @@ claude mcp add wirecraft -- /path/to/wirecraft-mcp    # Claude Code; other clien
 ```
 
 Tools: `list_templates`, `describe_template`, `list_presets`, `build_design`, `load_design`,
-`analyze`, `pattern`, `export_design`; a `design_antenna` prompt; a `wirecraft://limits`
+`analyze`, `pattern`, `render_design` (a picture like the app's 3D view, PNG or SVG, with the
+pattern or currents laid over), `export_design`; a `design_antenna` prompt; a `wirecraft://limits`
 resource. Optimisation and long jobs are not exposed yet. Design and plan: [docs/mcp.md](docs/mcp.md).
 
 ## Layout
@@ -102,6 +103,7 @@ resource. Optimisation and long jobs are not exposed yet. Design and plan: [docs
 | `crates/cli` | the `wirecraft` command |
 | `crates/gui` | the `wirecraft-gui` desktop app |
 | `crates/mcp` | the `wirecraft-mcp` server for AI agents |
+| `crates/view` | what the 3D view shows (shared by the app and the server's pictures) |
 
 Example projects are in `examples/`. Plan: [docs/plan.md](docs/plan.md). Engine validation
 notes: [docs/phase0.md](docs/phase0.md).

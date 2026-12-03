@@ -918,6 +918,134 @@ pub fn pattern(
     })
 }
 
+#[derive(Deserialize, JsonSchema, Clone, Copy, Default, PartialEq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum ViewName {
+    /// The app's starting 3D angle: a little round from the side and a little above.
+    #[default]
+    Oblique,
+    /// From the side, level: x (azimuth 0) to the right, height up. Shows slope and heights.
+    Side,
+    /// Along the x axis, level: y (azimuth 90) to the right, height up.
+    End,
+    /// From straight above: x to the right, y up. Shows the layout on the ground.
+    Top,
+}
+
+#[derive(Deserialize, JsonSchema, Clone, Copy, Default, PartialEq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum OverlayName {
+    #[default]
+    None,
+    /// Radiation pattern surface at freq_mhz (shape and gain only, not size in metres).
+    Pattern,
+    /// Current along the wires at freq_mhz.
+    Current,
+}
+
+pub struct Rendered {
+    pub png: Vec<u8>,
+    pub svg: String,
+    /// What the picture shows, for the agent and the user.
+    pub caption: String,
+}
+
+fn angle_of(view: ViewName, turn_deg: Option<f64>, tilt_deg: Option<f64>) -> view::Angle {
+    use std::f64::consts::FRAC_PI_2;
+    let preset = match view {
+        ViewName::Oblique => view::Angle::default(),
+        ViewName::Side => view::Angle {
+            yaw: 0.0,
+            pitch: 0.0,
+        },
+        ViewName::End => view::Angle {
+            yaw: -FRAC_PI_2,
+            pitch: 0.0,
+        },
+        ViewName::Top => view::Angle {
+            yaw: 0.0,
+            pitch: FRAC_PI_2,
+        },
+    };
+    view::Angle {
+        yaw: turn_deg.map_or(preset.yaw, f64::to_radians),
+        pitch: tilt_deg.map_or(preset.pitch, |t| t.clamp(0.0, 90.0).to_radians()),
+    }
+}
+
+pub struct RenderRequest {
+    pub view: ViewName,
+    pub turn_deg: Option<f64>,
+    pub tilt_deg: Option<f64>,
+    pub overlay: OverlayName,
+    pub freq_mhz: Option<f64>,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Draw a design as the app's 3D view does. An overlay costs one two-mesh solve.
+pub fn render(engine: &Path, id: &str, d: &Design, q: &RenderRequest) -> Result<Rendered, String> {
+    use crate::render::{self, Overlay, Picture};
+    let side = render::MIN_SIDE_PX..=render::MAX_SIDE_PX;
+    if !side.contains(&q.width) || !side.contains(&q.height) {
+        return Err(format!(
+            "width and height must be {}..{} px",
+            render::MIN_SIDE_PX,
+            render::MAX_SIDE_PX
+        ));
+    }
+    let angle = angle_of(q.view, q.turn_deg, q.tilt_deg);
+    let solved = match q.overlay {
+        OverlayName::None => None,
+        _ => {
+            let freq = q.freq_mhz.ok_or("an overlay needs freq_mhz")?;
+            check_freq(freq)?;
+            geometry(&d.antenna, freq)?;
+            Some(nec::converge(engine, &d.antenna, freq).map_err(|e| e.to_string())?)
+        }
+    };
+    let overlay = match (q.overlay, &solved) {
+        (OverlayName::Pattern, Some(c)) => Overlay::Pattern(&c.fine),
+        (OverlayName::Current, Some(c)) => Overlay::Current(&c.fine),
+        _ => Overlay::None,
+    };
+    let mut title = format!("{} ({id})", d.antenna.name);
+    if let Some(f) = q.freq_mhz.filter(|_| solved.is_some()) {
+        let _ = std::fmt::Write::write_fmt(&mut title, format_args!(", {f} MHz"));
+    }
+    let picture = Picture {
+        antenna: &d.antenna,
+        angle,
+        overlay,
+        width: q.width,
+        height: q.height,
+        title,
+    };
+    let (svg, notes) = render::svg(&picture)?;
+    let png = render::png(&svg)?;
+    let mut caption = format!(
+        "{:?} view of {id} (turn {:.0} deg, tilt {:.0} deg), {}x{} px. {}.",
+        q.view,
+        angle.yaw.to_degrees(),
+        angle.pitch.to_degrees(),
+        q.width,
+        q.height,
+        notes[1..].join("; ")
+    );
+    if let Some(c) = &solved {
+        let verdict = if c.pattern_ok() {
+            "converged"
+        } else {
+            "NOT converged: do not rely on its shape"
+        };
+        caption.push_str(&format!(" Pattern and currents {verdict}."));
+    }
+    caption.push_str(
+        " Read dimensions from build_design/analyze results, not by measuring the picture.",
+    );
+    Ok(Rendered { png, svg, caption })
+}
+
 #[derive(Deserialize, JsonSchema, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
 pub enum Format {

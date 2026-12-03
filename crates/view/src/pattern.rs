@@ -1,7 +1,6 @@
 //! The far field as a surface: distance from the centre and colour both show gain.
 
-use super::scene::{Floor, Point};
-use egui::Color32;
+use crate::scene::{Floor, Point};
 use model::Antenna;
 use nec::FreqResult;
 
@@ -16,7 +15,7 @@ fn level(gain_dbi: f64, max_dbi: f64) -> f64 {
 }
 
 /// Blue (weak) through green and yellow to red (strongest).
-pub fn colour(level: f64) -> Color32 {
+pub fn colour(level: f64) -> [u8; 3] {
     const STOPS: [[f64; 3]; 5] = [
         [40.0, 60.0, 190.0],
         [30.0, 160.0, 200.0],
@@ -27,8 +26,26 @@ pub fn colour(level: f64) -> Color32 {
     let at = level.clamp(0.0, 1.0) * (STOPS.len() - 1) as f64;
     let i = (at.floor() as usize).min(STOPS.len() - 2);
     let t = at - i as f64;
-    let [r, g, b] = [0, 1, 2].map(|c| (STOPS[i][c] + t * (STOPS[i + 1][c] - STOPS[i][c])) as u8);
-    Color32::from_rgb(r, g, b)
+    [0, 1, 2].map(|c| (STOPS[i][c] + t * (STOPS[i + 1][c] - STOPS[i][c])) as u8)
+}
+
+/// How brightly a patch is lit by a fixed lamp, for a sense of shape: 0.55 to 1.
+pub fn shade(c: [Point; 4]) -> f64 {
+    let d = |a: Point, b: Point| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    // diagonals, so a patch pinched to a triangle at a pole still has a normal
+    let (u, v) = (d(c[2], c[0]), d(c[3], c[1]));
+    let n = [
+        u[1] * v[2] - u[2] * v[1],
+        u[2] * v[0] - u[0] * v[2],
+        u[0] * v[1] - u[1] * v[0],
+    ];
+    let length = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+    if length == 0.0 {
+        return 1.0;
+    }
+    let lamp = [0.36, -0.48, 0.8];
+    let facing = (n[0] * lamp[0] + n[1] * lamp[1] + n[2] * lamp[2]) / length;
+    0.55 + 0.45 * facing.abs()
 }
 
 pub struct Patch {
@@ -132,11 +149,23 @@ mod tests {
     use model::{Ground, Kind, Template};
 
     #[test]
+    fn shading_stays_in_range_even_for_pinched_patches() {
+        let flat = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ];
+        assert!((0.55..=1.0).contains(&shade(flat)));
+        assert_eq!(shade([[0.0; 3]; 4]), 1.0);
+    }
+
+    #[test]
     fn levels_and_colours() {
         assert_eq!(level(7.0, 7.0), 1.0);
         assert_eq!(level(-999.99, 7.0), 0.0);
-        assert_eq!(colour(0.0), Color32::from_rgb(40, 60, 190));
-        assert_eq!(colour(1.0), Color32::from_rgb(220, 60, 50));
+        assert_eq!(colour(0.0), [40, 60, 190]);
+        assert_eq!(colour(1.0), [220, 60, 50]);
     }
 
     // needs the engine: scripts/build-necpp.sh
