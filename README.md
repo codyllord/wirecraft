@@ -76,6 +76,21 @@ where the build script installs it. `WIRECRAFT_NECPP_PREFIX` changes that instal
 (set both together). `scripts/package-release.sh <version>` builds a release archive for the
 machine it runs on.
 
+## Use from an AI agent (MCP)
+
+`wirecraft-mcp` serves wirecraft over the [Model Context Protocol](https://modelcontextprotocol.io)
+on stdio, so an assistant can answer "what does a 40 m EFHW between trees at 20 and 30 m do?"
+from engine results rather than its own arithmetic. Every number it returns says whether it
+converged and lists the inputs that were assumed.
+
+```sh
+claude mcp add wirecraft -- /path/to/wirecraft-mcp    # Claude Code; other clients similarly
+```
+
+Tools: `list_templates`, `describe_template`, `list_presets`, `build_design`, `load_design`,
+`analyze`, `pattern`, `export_design`; a `design_antenna` prompt; a `wirecraft://limits`
+resource. Optimisation and long jobs are not exposed yet. Design and plan: [docs/mcp.md](docs/mcp.md).
+
 ## Layout
 
 | crate | job |
@@ -86,6 +101,7 @@ machine it runs on.
 | `crates/opt` | optimiser |
 | `crates/cli` | the `wirecraft` command |
 | `crates/gui` | the `wirecraft-gui` desktop app |
+| `crates/mcp` | the `wirecraft-mcp` server for AI agents |
 
 Example projects are in `examples/`. Plan: [docs/plan.md](docs/plan.md). Engine validation
 notes: [docs/phase0.md](docs/phase0.md).

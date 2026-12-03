@@ -1,0 +1,198 @@
+//! The server as a client sees it: JSON-RPC lines over the binary's stdin and stdout.
+
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+
+struct Session {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    next: u64,
+}
+
+impl Session {
+    fn start() -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_wirecraft-mcp"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("start wirecraft-mcp");
+        let stdin = child.stdin.take().unwrap();
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut s = Session {
+            child,
+            stdin,
+            stdout,
+            next: 0,
+        };
+        let init = s.call(
+            "initialize",
+            json!({
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "test", "version": "0"}
+            }),
+        );
+        assert_eq!(init["serverInfo"]["name"], "wirecraft");
+        assert!(init["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("Do no antenna physics"));
+        s.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+        s
+    }
+
+    fn send(&mut self, v: Value) {
+        writeln!(self.stdin, "{v}").unwrap();
+        self.stdin.flush().unwrap();
+    }
+
+    /// The result of a request; panics on a protocol error.
+    fn call(&mut self, method: &str, params: Value) -> Value {
+        self.next += 1;
+        let id = self.next;
+        self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        loop {
+            let mut line = String::new();
+            assert!(
+                self.stdout.read_line(&mut line).unwrap() > 0,
+                "server closed"
+            );
+            let v: Value = serde_json::from_str(&line).unwrap();
+            if v["id"] == id {
+                assert!(v.get("error").is_none(), "{method}: {v}");
+                return v["result"].clone();
+            }
+        }
+    }
+
+    /// A tool's structured result, or its error text.
+    fn tool(&mut self, name: &str, args: Value) -> Result<Value, String> {
+        let r = self.call("tools/call", json!({"name": name, "arguments": args}));
+        if r["isError"] == true {
+            return Err(r["content"][0]["text"].as_str().unwrap_or("").to_string());
+        }
+        Ok(r["structuredContent"].clone())
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn lists_tools_prompt_and_limits() {
+    let mut s = Session::start();
+    let tools = s.call("tools/list", json!({}));
+    let names: Vec<&str> = tools["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    for want in [
+        "list_templates",
+        "describe_template",
+        "list_presets",
+        "build_design",
+        "load_design",
+        "analyze",
+        "pattern",
+        "export_design",
+    ] {
+        assert!(names.contains(&want), "{want} missing from {names:?}");
+    }
+    let prompt = s.call(
+        "prompts/get",
+        json!({"name": "design_antenna", "arguments": {"request": "a 40 m EFHW"}}),
+    );
+    let text = prompt["messages"][0]["content"]["text"].as_str().unwrap();
+    assert!(text.contains("a 40 m EFHW") && text.contains("ONE grouped message"));
+    let limits = s.call("resources/read", json!({"uri": "wirecraft://limits"}));
+    let text = limits["contents"][0]["text"].as_str().unwrap();
+    assert!(text.contains("End-fed feed impedance does not converge"));
+}
+
+#[test]
+fn the_two_trees_efhw_end_to_end() {
+    let mut s = Session::start();
+    let detail = s
+        .tool(
+            "describe_template",
+            json!({"kind": "efhw", "freq_mhz": 7.1}),
+        )
+        .unwrap();
+    assert!(detail["ask_user"].as_array().unwrap().len() >= 4);
+    let built = s
+        .tool(
+            "build_design",
+            json!({
+                "kind": "efhw", "freq_mhz": 7.1,
+                "dimensions": {"feed_height_m": 20, "far_end_height_m": 30},
+                "ground": "average",
+                "feedline": {"cable": "RG-8X", "length_m": 25}
+            }),
+        )
+        .unwrap();
+    let id = built["design_id"].as_str().unwrap().to_string();
+    assert!(built["horizontal_span_m"].as_f64().unwrap() > 15.0);
+    let out = s
+        .tool(
+            "analyze",
+            json!({"design_id": id, "freqs_mhz": [7.1, 14.1]}),
+        )
+        .unwrap();
+    let r = &out["results"][0];
+    assert_eq!(r["feed_impedance"]["reliable"], false);
+    assert_eq!(r["peak"]["reliable"], true);
+    let elevation = r["peak"]["value"]["elevation_deg"].as_f64().unwrap();
+    assert!((5.0..60.0).contains(&elevation), "{elevation}");
+    let cut = s
+        .tool(
+            "pattern",
+            json!({"design_id": id, "freq_mhz": 7.1, "cut": "elevation"}),
+        )
+        .unwrap();
+    assert!(cut["points"].as_array().unwrap().len() > 30);
+    let exported = s
+        .tool("export_design", json!({"design_id": id, "format": "toml"}))
+        .unwrap();
+    assert!(exported["text"].as_str().unwrap().contains("RG-8X"));
+}
+
+#[test]
+fn mistakes_come_back_as_tool_errors() {
+    let mut s = Session::start();
+    let e = s
+        .tool("analyze", json!({"design_id": "d99", "freqs_mhz": [7.1]}))
+        .unwrap_err();
+    assert!(e.contains("no design"), "{e}");
+    let e = s
+        .tool(
+            "build_design",
+            json!({"kind": "efhw", "freq_mhz": 7.1, "dimensions": {"height": 3}}),
+        )
+        .unwrap_err();
+    assert!(e.contains("unknown dimension"), "{e}");
+    let dir = std::env::temp_dir().join(format!("wirecraft-mcp-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("taken.toml");
+    std::fs::write(&path, "keep me").unwrap();
+    let built = s
+        .tool("build_design", json!({"kind": "dipole", "freq_mhz": 14.1}))
+        .unwrap();
+    let e = s
+        .tool(
+            "export_design",
+            json!({"design_id": built["design_id"], "format": "toml", "path": path}),
+        )
+        .unwrap_err();
+    assert!(e.contains("exists"), "{e}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "keep me");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

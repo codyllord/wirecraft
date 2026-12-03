@@ -10,6 +10,54 @@ pub use check::{check, Issue, Severity};
 pub use mesh::{wavelength_m, Mesh};
 pub use template::{Field, Kind, Template};
 
+/// Conductivity of copper wire, S/m.
+pub const COPPER_S_M: f64 = 5.8e7;
+
+/// A named ground: label, relative permittivity, conductivity in S/m. Typical textbook
+/// figures, not measurements of any particular site.
+pub struct Soil {
+    pub label: &'static str,
+    pub permittivity: f64,
+    pub conductivity_s_m: f64,
+}
+
+pub const SOILS: [Soil; 4] = [
+    Soil {
+        label: "Poor ground",
+        permittivity: 5.0,
+        conductivity_s_m: 0.001,
+    },
+    Soil {
+        label: "Average ground",
+        permittivity: 13.0,
+        conductivity_s_m: 0.005,
+    },
+    Soil {
+        label: "Good ground",
+        permittivity: 20.0,
+        conductivity_s_m: 0.03,
+    },
+    Soil {
+        label: "Salt water",
+        permittivity: 81.0,
+        conductivity_s_m: 5.0,
+    },
+];
+
+impl Soil {
+    pub fn ground(&self) -> Ground {
+        Ground::Real {
+            permittivity: self.permittivity,
+            conductivity_s_m: self.conductivity_s_m,
+        }
+    }
+
+    /// The named soil a ground is, if it is one.
+    pub fn of(ground: Ground) -> Option<&'static Soil> {
+        SOILS.iter().find(|s| s.ground() == ground)
+    }
+}
+
 /// An antenna as written in a project file.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

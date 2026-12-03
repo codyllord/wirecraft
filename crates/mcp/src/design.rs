@@ -1,0 +1,1101 @@
+//! What the tools do, without any MCP in the way. Every number handed back comes from the
+//! engine, the `rf` models or the template rules, and says which, and how far to trust it.
+
+use model::{Antenna, Field, Ground, Kind, Mesh, Severity, Soil, Template, SOILS};
+use nec::{Convergence, Request, Sweep};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::time::Instant;
+
+/// One `analyze` call solves each frequency twice; more than this belongs in a planned job.
+pub const MAX_ANALYZE_FREQS: usize = 8;
+const DEFAULT_POWER_W: f64 = 100.0;
+const SOURCE_TEMPLATE: &str = "template rule of thumb (a starting point, not a tuned design)";
+
+pub fn kind_id(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Dipole => "dipole",
+        Kind::Vertical => "vertical",
+        Kind::Efhw => "efhw",
+        Kind::Yagi => "yagi",
+    }
+}
+
+fn kind_of(id: &str) -> Result<Kind, String> {
+    Kind::ALL
+        .into_iter()
+        .find(|&k| kind_id(k).eq_ignore_ascii_case(id))
+        .ok_or_else(|| {
+            let ids: Vec<_> = Kind::ALL.into_iter().map(kind_id).collect();
+            format!("unknown kind {id:?}; one of {}", ids.join(", "))
+        })
+}
+
+fn purpose(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Dipole => "horizontal half-wave dipole fed in the middle, straight, along y",
+        Kind::Vertical => "quarter-wave vertical with elevated radials",
+        Kind::Efhw => {
+            "end-fed half wave: one straight (possibly sloping) wire fed at one end through a \
+             49:1 transformer, with a short vertical counterpoise hanging below the feed"
+        }
+        Kind::Yagi => "3-element Yagi, elements horizontal, beam towards azimuth 0 (+x)",
+    }
+}
+
+fn soil_id(s: &Soil) -> String {
+    s.label
+        .trim_end_matches(" ground")
+        .to_lowercase()
+        .replace(' ', "_")
+}
+
+/// A key for a template dimension: its label in snake case with its unit.
+fn key(label: &str, unit: &str) -> String {
+    let base = label.to_lowercase().replace(' ', "_");
+    if unit.is_empty() {
+        base
+    } else {
+        format!("{base}_{unit}")
+    }
+}
+
+/// Heights are where the antenna goes, not what it is: the site decides them.
+fn site_dependent(label: &str) -> bool {
+    label.to_lowercase().contains("height")
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct Dimension {
+    pub key: String,
+    pub label: &'static str,
+    pub value: f64,
+    pub unit: &'static str,
+    /// Set by where the antenna is put up, so ask the user rather than take the default.
+    pub site_dependent: bool,
+}
+
+fn dimensions(t: &Template) -> Vec<Dimension> {
+    let mut t = t.clone();
+    t.fields()
+        .into_iter()
+        .map(|f| {
+            let (label, value, unit) = match f {
+                Field::Metres(l, v) => (l, *v, "m"),
+                Field::Millimetres(l, v) => (l, *v, "mm"),
+                Field::Count(l, n) => (l, f64::from(*n), ""),
+            };
+            Dimension {
+                key: key(label, unit),
+                label,
+                value,
+                unit,
+                site_dependent: site_dependent(label),
+            }
+        })
+        .collect()
+}
+
+fn set_dimensions(t: &mut Template, values: &BTreeMap<String, f64>) -> Result<(), String> {
+    let known: Vec<String> = dimensions(t).into_iter().map(|d| d.key).collect();
+    if let Some(bad) = values.keys().find(|k| !known.contains(k)) {
+        return Err(format!(
+            "unknown dimension {bad:?}; this template has {}",
+            known.join(", ")
+        ));
+    }
+    for field in t.fields() {
+        let (k, ok) = match field {
+            Field::Metres(l, v) => {
+                let k = key(l, "m");
+                let new = values.get(&k).copied();
+                if let Some(n) = new {
+                    *v = n;
+                }
+                (k, new.is_none_or(|n| n.is_finite() && n >= 0.0))
+            }
+            Field::Millimetres(l, v) => {
+                let k = key(l, "mm");
+                let new = values.get(&k).copied();
+                if let Some(n) = new {
+                    *v = n;
+                }
+                (k, new.is_none_or(|n| n.is_finite() && n > 0.0))
+            }
+            Field::Count(l, n) => {
+                let k = key(l, "");
+                let new = values.get(&k).copied();
+                let whole = new.is_none_or(|c| c.fract() == 0.0 && (1.0..=64.0).contains(&c));
+                if let (Some(c), true) = (new, whole) {
+                    *n = c as u32;
+                }
+                (k, whole)
+            }
+        };
+        if !ok {
+            return Err(format!("{k}: out of range"));
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- catalogue
+
+#[derive(Serialize, JsonSchema)]
+pub struct TemplateInfo {
+    pub kind: &'static str,
+    pub label: &'static str,
+    pub purpose: &'static str,
+    pub dimension_keys: Vec<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct TemplateList {
+    pub templates: Vec<TemplateInfo>,
+}
+
+pub fn list_templates() -> TemplateList {
+    TemplateList {
+        templates: Kind::ALL
+            .into_iter()
+            .map(|k| TemplateInfo {
+                kind: kind_id(k),
+                label: k.label(),
+                purpose: purpose(k),
+                dimension_keys: dimensions(&Template::sized(k, 14.0))
+                    .into_iter()
+                    .map(|d| d.key)
+                    .collect(),
+            })
+            .collect(),
+    }
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct TemplateDetail {
+    pub kind: &'static str,
+    pub freq_mhz: f64,
+    pub wavelength_m: f64,
+    pub purpose: &'static str,
+    /// Starting values for this frequency. Rules of thumb near resonance, not optimised.
+    pub dimensions: Vec<Dimension>,
+    /// Inputs the answer depends on that only the user can give.
+    pub ask_user: Vec<&'static str>,
+    pub source: &'static str,
+}
+
+pub fn describe_template(kind: &str, freq_mhz: f64) -> Result<TemplateDetail, String> {
+    check_freq(freq_mhz)?;
+    let kind = kind_of(kind)?;
+    let mut ask = vec![
+        "mounting heights (or support heights and the distance between them)",
+        "ground: poor, average, good or salt water (or measured values)",
+        "feedline: cable type and length",
+        "which bands or frequencies matter, and what 'best' means (low takeoff angle for DX, \
+         high for NVIS, lowest SWR, least loss)",
+    ];
+    if kind == Kind::Efhw {
+        ask.push("which end is fed, and how the coax comes down from the feed");
+    }
+    if kind == Kind::Yagi {
+        ask.push("boom length limit and element material/diameter");
+    }
+    Ok(TemplateDetail {
+        kind: kind_id(kind),
+        freq_mhz,
+        wavelength_m: round(model::wavelength_m(freq_mhz), 3),
+        purpose: purpose(kind),
+        dimensions: dimensions(&Template::sized(kind, freq_mhz)),
+        ask_user: ask,
+        source: SOURCE_TEMPLATE,
+    })
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct SoilPreset {
+    pub id: String,
+    pub label: &'static str,
+    pub permittivity: f64,
+    pub conductivity_s_m: f64,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct CablePreset {
+    pub name: &'static str,
+    pub velocity_factor: f64,
+    pub matched_loss_db_per_30m_at_7mhz: f64,
+    pub matched_loss_db_per_30m_at_28mhz: f64,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct Presets {
+    /// Besides these: "free" (free space) and "perfect" (perfect ground).
+    pub soils: Vec<SoilPreset>,
+    pub cables: Vec<CablePreset>,
+    pub tuners: Vec<&'static str>,
+    pub wire: Vec<&'static str>,
+    pub note: &'static str,
+}
+
+pub fn list_presets() -> Presets {
+    Presets {
+        soils: SOILS
+            .iter()
+            .map(|s| SoilPreset {
+                id: soil_id(s),
+                label: s.label,
+                permittivity: s.permittivity,
+                conductivity_s_m: s.conductivity_s_m,
+            })
+            .collect(),
+        cables: rf::CABLES
+            .iter()
+            .map(|c| CablePreset {
+                name: c.name,
+                velocity_factor: c.velocity_factor,
+                matched_loss_db_per_30m_at_7mhz: round(c.matched_loss_db(30.0, 7.0), 2),
+                matched_loss_db_per_30m_at_28mhz: round(c.matched_loss_db(30.0, 28.0), 2),
+            })
+            .collect(),
+        tuners: vec!["l", "pi", "t"],
+        wire: vec!["copper", "lossless"],
+        note: "soil figures are typical textbook values; cable figures are manufacturer \
+               datasheet matched-line loss",
+    }
+}
+
+// ---------------------------------------------------------------- designs
+
+#[derive(Deserialize, JsonSchema, Clone, Copy)]
+#[serde(untagged)]
+pub enum GroundSpec {
+    /// "free", "perfect", or a soil id from list_presets.
+    Named(GroundName),
+    Custom {
+        permittivity: f64,
+        conductivity_s_m: f64,
+    },
+}
+
+#[derive(Deserialize, JsonSchema, Clone, Copy, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum GroundName {
+    Free,
+    Perfect,
+    Poor,
+    Average,
+    Good,
+    SaltWater,
+}
+
+fn ground_of(spec: GroundSpec) -> Result<Ground, String> {
+    Ok(match spec {
+        GroundSpec::Named(GroundName::Free) => Ground::Free {},
+        GroundSpec::Named(GroundName::Perfect) => Ground::Perfect {},
+        GroundSpec::Named(GroundName::Poor) => SOILS[0].ground(),
+        GroundSpec::Named(GroundName::Average) => SOILS[1].ground(),
+        GroundSpec::Named(GroundName::Good) => SOILS[2].ground(),
+        GroundSpec::Named(GroundName::SaltWater) => SOILS[3].ground(),
+        GroundSpec::Custom {
+            permittivity,
+            conductivity_s_m,
+        } => {
+            if !(permittivity >= 1.0 && conductivity_s_m >= 0.0) {
+                return Err("ground needs permittivity >= 1 and conductivity >= 0".into());
+            }
+            Ground::Real {
+                permittivity,
+                conductivity_s_m,
+            }
+        }
+    })
+}
+
+#[derive(Deserialize, JsonSchema, Clone)]
+pub struct FeedlineSpec {
+    /// A cable name from list_presets.
+    pub cable: String,
+    pub length_m: f64,
+}
+
+#[derive(Deserialize, JsonSchema, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+pub enum WireSpec {
+    Copper,
+    Lossless,
+}
+
+#[derive(Deserialize, JsonSchema, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+pub enum TunerSpec {
+    L,
+    Pi,
+    T,
+}
+
+#[derive(Deserialize, JsonSchema, Clone)]
+pub struct BuildDesign {
+    /// Template kind from list_templates.
+    pub kind: String,
+    /// Frequency the template is sized for, MHz.
+    pub freq_mhz: f64,
+    /// Dimensions to set, by key from describe_template. Others keep the template's
+    /// starting values, which are reported as assumptions.
+    #[serde(default)]
+    pub dimensions: BTreeMap<String, f64>,
+    /// Defaults to average ground (reported as an assumption).
+    pub ground: Option<GroundSpec>,
+    /// Defaults to copper.
+    pub wire: Option<WireSpec>,
+    pub feedline: Option<FeedlineSpec>,
+    /// Loss in the feed transformer (e.g. an EFHW's 49:1), dB. Left out, a guess is used.
+    pub transformer_loss_db: Option<f64>,
+    /// A matching network at the radio.
+    pub tuner: Option<TunerSpec>,
+    pub name: Option<String>,
+}
+
+/// A design kept by the server between calls.
+#[derive(Clone)]
+pub struct Design {
+    pub antenna: Antenna,
+    pub assumptions: Vec<String>,
+    /// For a template design, the frequency it was sized for.
+    pub sized_for_mhz: Option<f64>,
+}
+
+fn check_freq(freq_mhz: f64) -> Result<(), String> {
+    if freq_mhz.is_finite() && (0.1..=3000.0).contains(&freq_mhz) {
+        Ok(())
+    } else {
+        Err(format!("frequency {freq_mhz} MHz is outside 0.1..3000 MHz"))
+    }
+}
+
+pub fn build_design(b: &BuildDesign) -> Result<Design, String> {
+    check_freq(b.freq_mhz)?;
+    let kind = kind_of(&b.kind)?;
+    let mut t = Template::sized(kind, b.freq_mhz);
+    set_dimensions(&mut t, &b.dimensions)?;
+    let before = dimensions(&t);
+    t.constrain();
+    let mut assumptions = Vec::new();
+    for (was, now) in before.iter().zip(dimensions(&t)) {
+        if (was.value - now.value).abs() > 1e-9 {
+            assumptions.push(format!(
+                "{} changed from {} to {} {}: the wire cannot reach that far",
+                was.key, was.value, now.value, now.unit
+            ));
+        }
+    }
+    for d in dimensions(&t) {
+        if !b.dimensions.contains_key(&d.key) {
+            let why = if d.site_dependent {
+                "NOT given, a site choice the user should confirm"
+            } else {
+                "template starting value"
+            };
+            assumptions.push(format!("{} = {} {} ({why})", d.key, d.value, d.unit));
+        }
+    }
+    let ground = match b.ground {
+        Some(g) => ground_of(g)?,
+        None => {
+            assumptions.push("ground = average soil (NOT given)".into());
+            SOILS[1].ground()
+        }
+    };
+    let copper = match b.wire {
+        Some(WireSpec::Lossless) => false,
+        Some(WireSpec::Copper) => true,
+        None => {
+            assumptions.push("wire = copper (NOT given)".into());
+            true
+        }
+    };
+    let mut a = t.build(ground, copper.then_some(model::COPPER_S_M));
+    a.name = b
+        .name
+        .clone()
+        .unwrap_or_else(|| format!("{} for {} MHz", kind.label(), b.freq_mhz));
+    a.feed.transformer_loss_db = b.transformer_loss_db;
+    match &b.feedline {
+        Some(f) => {
+            a.feedline = Some(model::Feedline {
+                cable: f.cable.clone(),
+                length_m: f.length_m,
+            })
+        }
+        None => assumptions
+            .push("no feedline: the power budget starts at the antenna feed (NOT given)".into()),
+    }
+    a.tuner = b.tuner.map(|k| {
+        model::TunerSettings::new(match k {
+            TunerSpec::L => model::TunerKind::L,
+            TunerSpec::Pi => model::TunerKind::Pi,
+            TunerSpec::T => model::TunerKind::T,
+        })
+    });
+    rf::check_station(&a)?;
+    Ok(Design {
+        antenna: a,
+        assumptions,
+        sized_for_mhz: Some(b.freq_mhz),
+    })
+}
+
+/// A project file (.toml) or NEC deck (.nec) from disk.
+pub fn load_design(path: &Path) -> Result<Design, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let is_deck = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("nec"));
+    let mut assumptions = Vec::new();
+    let antenna = if is_deck {
+        let got = nec::import(&String::from_utf8_lossy(&bytes)).map_err(|e| e.to_string())?;
+        assumptions.extend(got.warnings.iter().map(|w| format!("import: {w}")));
+        got.antenna
+    } else {
+        let text = String::from_utf8(bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        Antenna::from_toml(&text).map_err(|e| format!("{}: {e}", path.display()))?
+    };
+    rf::check_station(&antenna)?;
+    assumptions.push(format!("loaded from {}", path.display()));
+    Ok(Design {
+        antenna,
+        assumptions,
+        sized_for_mhz: None,
+    })
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct WireOut {
+    pub name: String,
+    pub start: [f64; 3],
+    pub end: [f64; 3],
+    pub length_m: f64,
+    pub diameter_mm: f64,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct DesignSummary {
+    pub design_id: String,
+    pub name: String,
+    /// Metres; z is height above ground, x and y are horizontal.
+    pub wires: Vec<WireOut>,
+    pub ground: String,
+    /// Horizontal distance between the furthest-apart wire ends, metres.
+    pub horizontal_span_m: f64,
+    pub highest_point_m: f64,
+    pub lowest_point_m: f64,
+    pub feed: String,
+    pub feedline: Option<String>,
+    /// Everything not given by the user and defaulted by the server. Tell the user.
+    pub assumptions: Vec<String>,
+}
+
+pub fn ground_text(g: Ground) -> String {
+    match g {
+        Ground::Free {} => "free space".into(),
+        Ground::Perfect {} => "perfect ground".into(),
+        real @ Ground::Real {
+            permittivity,
+            conductivity_s_m,
+        } => {
+            let name = Soil::of(real).map_or("custom ground", |s| s.label);
+            format!("{name} (relative permittivity {permittivity}, {conductivity_s_m} S/m)")
+        }
+    }
+}
+
+pub fn summary(id: &str, d: &Design) -> DesignSummary {
+    let a = &d.antenna;
+    let points: Vec<[f64; 3]> = a.wires.iter().flat_map(|w| [w.start, w.end]).collect();
+    let mut span: f64 = 0.0;
+    for p in &points {
+        for q in &points {
+            span = span.max((p[0] - q[0]).hypot(p[1] - q[1]));
+        }
+    }
+    let heights = points.iter().map(|p| p[2]);
+    let feed = &a.feed;
+    DesignSummary {
+        design_id: id.into(),
+        name: a.name.clone(),
+        wires: a
+            .wires
+            .iter()
+            .map(|w| WireOut {
+                name: w.name.clone(),
+                start: w.start.map(|v| round(v, 3)),
+                end: w.end.map(|v| round(v, 3)),
+                length_m: round(w.length_m(), 3),
+                diameter_mm: w.diameter_mm,
+            })
+            .collect(),
+        ground: ground_text(a.ground),
+        horizontal_span_m: round(span, 3),
+        highest_point_m: round(heights.clone().fold(f64::MIN, f64::max), 3),
+        lowest_point_m: round(heights.fold(f64::MAX, f64::min), 3),
+        feed: format!(
+            "wire {:?} at {:.2} of its length, {}:1 transformer to {} ohm line",
+            feed.wire, feed.at, feed.impedance_ratio, feed.z0_ohm
+        ),
+        feedline: a
+            .feedline
+            .as_ref()
+            .map(|f| format!("{} m of {}", f.length_m, f.cable)),
+        assumptions: d.assumptions.clone(),
+    }
+}
+
+// ---------------------------------------------------------------- analysis
+
+#[derive(Serialize, JsonSchema)]
+pub struct Impedance {
+    pub r_ohm: f64,
+    pub x_ohm: f64,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct Swr {
+    pub value: f64,
+    pub reference_ohm: f64,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct LossShares {
+    pub wire_and_loads_pct: f64,
+    /// Absent in free space.
+    pub ground_pct: Option<f64>,
+    pub far_field_pct: f64,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct Peak {
+    pub gain_dbi: f64,
+    /// Degrees above the horizon: the takeoff angle of the main lobe.
+    pub elevation_deg: f64,
+    /// Degrees from +x towards +y.
+    pub azimuth_deg: f64,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct MeshChange {
+    pub impedance_pct: f64,
+    pub gain_db: f64,
+    pub efficiency_points: f64,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct Stage {
+    pub name: &'static str,
+    pub watts_lost: f64,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct BudgetOut {
+    pub power_w: f64,
+    pub losses: Vec<Stage>,
+    pub far_field_w: f64,
+    /// At the radio end of the coax, before any tuner. Absent without a feedline.
+    pub at_radio: Option<AtRadio>,
+    pub tuner: Option<String>,
+    pub reliable: bool,
+    pub notes: Vec<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct AtRadio {
+    pub r_ohm: f64,
+    pub x_ohm: f64,
+    pub swr: f64,
+}
+
+/// A value with the server's verdict on it. Never present an unreliable value as an answer.
+#[derive(Serialize, JsonSchema)]
+pub struct Checked<T> {
+    pub value: T,
+    pub reliable: bool,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct FreqOut {
+    pub freq_mhz: f64,
+    pub feed_impedance: Checked<Impedance>,
+    pub swr_at_feed: Checked<Swr>,
+    pub losses: Checked<LossShares>,
+    pub peak: Option<Checked<Peak>>,
+    /// How much the results moved when the mesh was made twice as fine. Reliable means
+    /// impedance within 5%, gain within 0.2 dB, efficiency within 2 points.
+    pub mesh_change: MeshChange,
+    /// Segment count of the finer of the two meshes.
+    #[schemars(schema_with = "count_schema")]
+    pub segments: u32,
+    /// Where the transmitter's power goes. Absent when it cannot be worked out.
+    pub budget: Option<BudgetOut>,
+    pub budget_error: Option<String>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct Analysis {
+    pub design_id: String,
+    pub results: Vec<FreqOut>,
+    pub assumptions: Vec<String>,
+    pub source: String,
+    pub engine_seconds: f64,
+}
+
+fn pct(v: f64) -> f64 {
+    round(100.0 * v, 1)
+}
+
+/// A plain non-negative integer: clients warn on schemars' "uint32" format.
+fn count_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({"type": "integer", "minimum": 0})
+}
+
+/// Results carry no more digits than they are worth.
+fn round(v: f64, places: i32) -> f64 {
+    let k = 10f64.powi(places);
+    (v * k).round() / k
+}
+
+fn check_freqs(freqs: &[f64]) -> Result<(), String> {
+    if freqs.is_empty() {
+        return Err("give at least one frequency".into());
+    }
+    if freqs.len() > MAX_ANALYZE_FREQS {
+        return Err(format!(
+            "at most {MAX_ANALYZE_FREQS} frequencies per analyze call; split it up"
+        ));
+    }
+    freqs.iter().try_for_each(|&f| check_freq(f))
+}
+
+/// Geometry errors stop the analysis; warnings come back with the results.
+fn geometry(a: &Antenna, freq_mhz: f64) -> Result<(Mesh, Vec<String>), String> {
+    let mesh = Mesh::new(a, freq_mhz);
+    let issues = model::check(a, &mesh, freq_mhz);
+    let errors: Vec<String> = issues
+        .iter()
+        .filter(|i| i.severity == Severity::Error)
+        .map(ToString::to_string)
+        .collect();
+    if !errors.is_empty() {
+        return Err(format!("{freq_mhz} MHz: {}", errors.join("; ")));
+    }
+    Ok((mesh, issues.iter().map(ToString::to_string).collect()))
+}
+
+fn budget_of(a: &Antenna, c: &Convergence, power_w: f64) -> Result<BudgetOut, String> {
+    let r = &c.fine;
+    let losses = r.losses().ok_or("no average gain in the engine listing")?;
+    let shares = rf::Shares {
+        conductors: losses.conductors,
+        ground: losses.ground,
+        far_field: losses.far_field,
+    };
+    let simulated = rf::Complex64::new(r.feed.r_ohm, r.feed.x_ohm);
+    let p = rf::predict(a, r.freq_mhz, simulated, shares, power_w)?;
+    let b = &p.budget;
+    let shaky = a.feedline.is_some() && !p.used_measurement && !c.impedance_ok();
+    let mut notes = p.notes.clone();
+    if shaky {
+        notes.push("coax loss rests on an unconverged feed impedance".into());
+    }
+    Ok(BudgetOut {
+        power_w,
+        losses: b
+            .losses
+            .iter()
+            .map(|s| Stage {
+                name: s.name,
+                watts_lost: round(s.watts, 2),
+            })
+            .collect(),
+        far_field_w: round(b.far_field_w, 2),
+        at_radio: a.feedline.as_ref().map(|_| AtRadio {
+            r_ohm: round(b.at_radio.re, 1),
+            x_ohm: round(b.at_radio.im, 1),
+            swr: round(b.swr_at_radio, 2),
+        }),
+        tuner: b.network.as_ref().map(|n| {
+            let parts: Vec<String> = n
+                .elements
+                .iter()
+                .map(|e| {
+                    let place = if e.series { "series" } else { "shunt" };
+                    match e.part {
+                        rf::Part::InductorUh(v) => format!("{place} {v:.2} uH"),
+                        rf::Part::CapacitorPf(v) => format!("{place} {v:.0} pF"),
+                    }
+                })
+                .collect();
+            format!(
+                "{} (load side first), {:.0}% efficient",
+                parts.join(", "),
+                100.0 * n.efficiency
+            )
+        }),
+        reliable: c.pattern_ok() && !shaky,
+        notes,
+    })
+}
+
+fn engine_name(engine: &Path) -> String {
+    format!(
+        "NEC-2 method of moments ({}), solved on two meshes; losses beyond the antenna from \
+         wirecraft's rf models",
+        engine.file_name().map_or_else(
+            || engine.display().to_string(),
+            |n| n.to_string_lossy().into()
+        )
+    )
+}
+
+pub fn analyze(
+    engine: &Path,
+    id: &str,
+    d: &Design,
+    freqs: &[f64],
+    power_w: Option<f64>,
+) -> Result<Analysis, String> {
+    check_freqs(freqs)?;
+    let power_w = power_w.unwrap_or(DEFAULT_POWER_W);
+    if !(power_w.is_finite() && power_w > 0.0) {
+        return Err("power must be a positive number of watts".into());
+    }
+    let a = &d.antenna;
+    let started = Instant::now();
+    let mut results = Vec::new();
+    for &freq in freqs {
+        let (mesh, mut warnings) = geometry(a, freq)?;
+        let c = nec::converge(engine, a, freq).map_err(|e| format!("{freq} MHz: {e}"))?;
+        let r = &c.fine;
+        let (z_ok, p_ok) = (c.impedance_ok(), c.pattern_ok());
+        let losses = r.losses().ok_or("no average gain in the engine listing")?;
+        if !z_ok {
+            warnings.push(format!(
+                "feed impedance moved {:.0}% between meshes: impedance and SWR are not \
+                 reliable here (end-fed wires are a known case)",
+                100.0 * c.impedance_change()
+            ));
+        }
+        if d.sized_for_mhz.is_some_and(|f| (f - freq).abs() > 0.02 * f) {
+            warnings.push("this frequency is not the one the template was sized for".into());
+        }
+        let (budget, budget_error) = match budget_of(a, &c, power_w) {
+            Ok(b) => (Some(b), None),
+            Err(e) => (None, Some(e)),
+        };
+        results.push(FreqOut {
+            freq_mhz: freq,
+            feed_impedance: Checked {
+                value: Impedance {
+                    r_ohm: round(r.feed.r_ohm, 1),
+                    x_ohm: round(r.feed.x_ohm, 1),
+                },
+                reliable: z_ok,
+            },
+            swr_at_feed: Checked {
+                value: Swr {
+                    value: round(r.feed.swr(a.feed.reference_ohm()), 2),
+                    reference_ohm: a.feed.reference_ohm(),
+                },
+                reliable: z_ok,
+            },
+            losses: Checked {
+                value: LossShares {
+                    wire_and_loads_pct: pct(losses.conductors),
+                    ground_pct: a.is_grounded().then(|| pct(losses.ground)),
+                    far_field_pct: pct(losses.far_field),
+                },
+                reliable: p_ok,
+            },
+            peak: r.peak().map(|p| Checked {
+                value: Peak {
+                    gain_dbi: round(p.gain_dbi, 2),
+                    elevation_deg: 90.0 - p.theta_deg,
+                    azimuth_deg: p.phi_deg % 360.0,
+                },
+                reliable: p_ok,
+            }),
+            mesh_change: MeshChange {
+                impedance_pct: pct(c.impedance_change()),
+                gain_db: round(c.gain_change_db(), 2),
+                efficiency_points: pct(c.efficiency_change()),
+            },
+            segments: mesh.refined().segments.iter().sum(),
+            budget,
+            budget_error,
+            warnings,
+        });
+    }
+    Ok(Analysis {
+        design_id: id.into(),
+        results,
+        assumptions: d.assumptions.clone(),
+        source: engine_name(engine),
+        engine_seconds: started.elapsed().as_secs_f64(),
+    })
+}
+
+#[derive(Deserialize, JsonSchema, Clone, Copy, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Cut {
+    /// Gain against elevation, through one azimuth and its opposite.
+    Elevation,
+    /// Gain around the compass at one elevation.
+    Azimuth,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct CutPoint {
+    pub angle_deg: f64,
+    pub gain_dbi: f64,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct PatternOut {
+    pub design_id: String,
+    pub freq_mhz: f64,
+    pub cut: &'static str,
+    /// For an elevation cut, the azimuth it goes through; for an azimuth cut, the elevation.
+    pub through_deg: f64,
+    /// Elevation cut: 0 = horizon towards `through_deg`, 90 = overhead, 180 = horizon
+    /// behind. Azimuth cut: degrees from +x towards +y. 5 degree steps.
+    pub points: Vec<CutPoint>,
+    pub reliable: bool,
+    pub source: String,
+}
+
+pub fn pattern(
+    engine: &Path,
+    id: &str,
+    d: &Design,
+    freq_mhz: f64,
+    cut: Cut,
+    through_deg: Option<f64>,
+) -> Result<PatternOut, String> {
+    check_freq(freq_mhz)?;
+    geometry(&d.antenna, freq_mhz)?;
+    let c = nec::converge(engine, &d.antenna, freq_mhz).map_err(|e| e.to_string())?;
+    let r = &c.fine;
+    let (theta, phi) = r.cut_angles().ok_or("no pattern from the engine")?;
+    // the pattern is sampled every 5 degrees
+    let snap = |v: f64| (v / 5.0).round() * 5.0;
+    let (through, points) = match cut {
+        Cut::Elevation => {
+            let phi = through_deg.map_or(phi, |v| snap(v.rem_euclid(360.0)));
+            (phi, r.elevation_cut(phi))
+        }
+        Cut::Azimuth => {
+            let elevation = through_deg.map_or(90.0 - theta, |v| snap(v.clamp(0.0, 90.0)));
+            (elevation, r.azimuth_cut(90.0 - elevation))
+        }
+    };
+    Ok(PatternOut {
+        design_id: id.into(),
+        freq_mhz,
+        cut: match cut {
+            Cut::Elevation => "elevation",
+            Cut::Azimuth => "azimuth",
+        },
+        through_deg: through,
+        points: points
+            .into_iter()
+            .map(|(angle_deg, gain_dbi)| CutPoint {
+                angle_deg,
+                gain_dbi,
+            })
+            .collect(),
+        reliable: c.pattern_ok(),
+        source: engine_name(engine),
+    })
+}
+
+#[derive(Deserialize, JsonSchema, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+pub enum Format {
+    /// wirecraft project file, opens in the app.
+    Toml,
+    /// NEC-2 deck for other tools; needs a frequency.
+    Nec,
+}
+
+/// The file's text. Writing it out is the caller's business.
+pub fn export(d: &Design, format: Format, freq_mhz: Option<f64>) -> Result<String, String> {
+    match format {
+        Format::Toml => d.antenna.to_toml().map_err(|e| e.to_string()),
+        Format::Nec => {
+            let freq = freq_mhz.ok_or("a .nec deck needs freq_mhz")?;
+            check_freq(freq)?;
+            let (mesh, _) = geometry(&d.antenna, freq)?;
+            let request = Request::Pattern { step_deg: 5 };
+            nec::deck(&d.antenna, &mesh, Sweep::single(freq), request).map_err(|e| e.to_string())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn efhw(dims: &[(&str, f64)]) -> BuildDesign {
+        BuildDesign {
+            kind: "efhw".into(),
+            freq_mhz: 7.1,
+            dimensions: dims.iter().map(|&(k, v)| (k.to_string(), v)).collect(),
+            ground: None,
+            wire: None,
+            feedline: None,
+            transformer_loss_db: None,
+            tuner: None,
+            name: None,
+        }
+    }
+
+    #[test]
+    fn every_template_lists_its_heights_as_site_dependent() {
+        for k in Kind::ALL {
+            let d = describe_template(kind_id(k), 14.2).unwrap();
+            assert!(d.dimensions.iter().any(|d| d.site_dependent), "{k:?}");
+            assert!(d.dimensions.iter().any(|d| !d.site_dependent), "{k:?}");
+        }
+    }
+
+    #[test]
+    fn dimension_keys_round_trip() {
+        let d = build_design(&efhw(&[
+            ("wire_length_m", 20.0),
+            ("feed_height_m", 20.0),
+            ("far_end_height_m", 30.0),
+        ]))
+        .unwrap();
+        let radiator = &d.antenna.wires[0];
+        assert!((radiator.length_m() - 20.0).abs() < 1e-9);
+        assert_eq!((radiator.start[2], radiator.end[2]), (20.0, 30.0));
+        let s = summary("d1", &d);
+        assert!((s.horizontal_span_m - 300f64.sqrt()).abs() < 1e-3);
+    }
+
+    #[test]
+    fn defaults_are_reported_and_site_choices_flagged() {
+        let d = build_design(&efhw(&[])).unwrap();
+        let all = d.assumptions.join("\n");
+        assert!(all.contains("feed_height_m") && all.contains("NOT given, a site choice"));
+        assert!(all.contains("ground = average soil"));
+        assert!(all.contains("no feedline"));
+        let given = build_design(&BuildDesign {
+            ground: Some(GroundSpec::Named(GroundName::Good)),
+            wire: Some(WireSpec::Copper),
+            ..efhw(&[("feed_height_m", 10.0), ("far_end_height_m", 10.0)])
+        })
+        .unwrap();
+        let all = given.assumptions.join("\n");
+        assert!(!all.contains("ground =") && !all.contains("wire ="));
+        assert!(!all.contains("feed_height_m"));
+    }
+
+    #[test]
+    fn bad_input_is_refused() {
+        assert!(build_design(&efhw(&[("height_m", 10.0)])).is_err());
+        assert!(build_design(&efhw(&[("wire_length_m", -1.0)])).is_err());
+        assert!(build_design(&BuildDesign {
+            kind: "loop".into(),
+            ..efhw(&[])
+        })
+        .is_err());
+        let bad_cable = BuildDesign {
+            feedline: Some(FeedlineSpec {
+                cable: "RG-999".into(),
+                length_m: 10.0,
+            }),
+            ..efhw(&[])
+        };
+        assert!(build_design(&bad_cable).is_err());
+    }
+
+    #[test]
+    fn an_unreachable_far_end_is_pulled_in_and_said_so() {
+        let d = build_design(&efhw(&[
+            ("wire_length_m", 20.0),
+            ("feed_height_m", 5.0),
+            ("far_end_height_m", 30.0),
+        ]))
+        .unwrap();
+        assert!(d.assumptions[0].contains("far_end_height_m changed from 30 to 25"));
+    }
+
+    #[test]
+    fn ground_names_parse() {
+        let g: GroundSpec = serde_json::from_str("\"salt_water\"").unwrap();
+        assert_eq!(ground_of(g).unwrap(), SOILS[3].ground());
+        let g: GroundSpec =
+            serde_json::from_str(r#"{"permittivity": 10, "conductivity_s_m": 0.01}"#).unwrap();
+        assert!(matches!(ground_of(g).unwrap(), Ground::Real { .. }));
+        assert!(serde_json::from_str::<GroundSpec>("\"clay\"").is_err());
+    }
+
+    #[test]
+    fn analyze_flags_the_end_fed_impedance() {
+        let engine = nec::default_engine();
+        let d = build_design(&BuildDesign {
+            feedline: Some(FeedlineSpec {
+                cable: "RG-8X".into(),
+                length_m: 25.0,
+            }),
+            ..efhw(&[("feed_height_m", 20.0), ("far_end_height_m", 30.0)])
+        })
+        .unwrap();
+        let out = analyze(&engine, "d1", &d, &[7.1], None).unwrap();
+        let r = &out.results[0];
+        assert!(!r.feed_impedance.reliable, "end-fed impedance converged?");
+        assert!(r.losses.reliable && r.peak.as_ref().unwrap().reliable);
+        let budget = r.budget.as_ref().unwrap();
+        assert!(!budget.reliable);
+        assert!(r.warnings.iter().any(|w| w.contains("not reliable")));
+        assert!(out.source.contains("NEC-2"));
+    }
+
+    #[test]
+    fn a_dipole_converges() {
+        let engine = nec::default_engine();
+        let d = build_design(&BuildDesign {
+            kind: "dipole".into(),
+            freq_mhz: 14.1,
+            ..efhw(&[])
+        })
+        .unwrap();
+        let out = analyze(&engine, "d1", &d, &[14.1], Some(100.0)).unwrap();
+        let r = &out.results[0];
+        assert!(r.feed_impedance.reliable && r.losses.reliable);
+        assert!((40.0..100.0).contains(&r.feed_impedance.value.r_ohm));
+        let cut = pattern(&engine, "d1", &d, 14.1, Cut::Elevation, None).unwrap();
+        assert!(cut.points.len() > 30 && cut.reliable);
+    }
+
+    #[test]
+    fn too_many_frequencies_are_refused_before_running() {
+        let d = build_design(&efhw(&[])).unwrap();
+        let freqs = [7.0; MAX_ANALYZE_FREQS + 1];
+        let Err(e) = analyze(Path::new("/nonexistent"), "d1", &d, &freqs, None) else {
+            panic!("ran with too many frequencies");
+        };
+        assert!(e.contains("at most"));
+    }
+
+    #[test]
+    fn exports_parse_back() {
+        let d = build_design(&efhw(&[])).unwrap();
+        let toml = export(&d, Format::Toml, None).unwrap();
+        assert_eq!(Antenna::from_toml(&toml).unwrap(), d.antenna);
+        let deck = export(&d, Format::Nec, Some(7.1)).unwrap();
+        assert!(deck.contains("GW") && deck.contains("FR"));
+        assert!(export(&d, Format::Nec, None).is_err());
+    }
+}

@@ -1,6 +1,9 @@
 # Driving wirecraft from an agent (MCP) — design
 
-Status: proposal, 2026-12-02. Nothing here is built yet.
+Status: M1 built 2026-12-02 (`crates/mcp`). M2-M4 not started.
+
+Decided 2026-12-02: stdio transport now, streamable HTTP later; confirm threshold 5 s of
+estimated engine time; M1 before the end-fed fix.
 
 ## Goal
 
@@ -54,8 +57,8 @@ state as assumed:
 
 ## Shape
 
-A new crate `crates/mcp`, binary `wirecraft-mcp`, stdio transport, built on `rmcp` (the
-official Rust SDK). It calls `model`/`nec`/`rf`/`opt` in-process: no shelling out to the CLI,
+A new crate `crates/mcp`, binary `wirecraft-mcp`, stdio transport (HTTP later: keep tool
+logic in `design.rs`, free of transport), built on `rmcp` 3.x (the official Rust SDK). It calls `model`/`nec`/`rf`/`opt` in-process: no shelling out to the CLI,
 no parsing of human-readable text. It ships in the release archive beside `wirecraft` and the
 bundled `nec2++`. Register with `claude mcp add wirecraft -- /path/to/wirecraft-mcp`.
 
@@ -123,6 +126,9 @@ These are wirecraft changes, independent of MCP, and the MCP is only as grounded
   weighted cost across 7.1/14.1/21.2/28.5.
 - **G4 Takeoff-angle goals.** `opt` judges gain at the peak elevation towards azimuth 0. DX
   vs NVIS needs "gain at 10–20°" or "at 60–90°". Overlaps phase 7's takeoff angle vs distance.
+  Seen in the first live run: comparing a sloping and a flat EFHW, the agent read gain at
+  10/15/20° off elevation cuts through different azimuths (90° vs 85°) and had to caveat it.
+  `analyze` should report gain at fixed elevations, best over azimuth and towards a given one.
 - **G5 Soil presets.** Ground is `real` with raw εr/σ. Named presets stop the agent from
   inventing numbers.
 - **G6 Feedline as part of the antenna.** From 20–30 m the coax is long and, on an EFHW
@@ -130,8 +136,11 @@ These are wirecraft changes, independent of MCP, and the MCP is only as grounded
 
 ## Order of work
 
-1. **M1 read-only server:** `list_*`, `describe_template`, `build_design`, `analyze`,
-   `pattern`, `export_design`, prompt and limits resource. Wraps what exists. G5 here (small).
+1. **M1 read-only server (done):** `list_templates`, `describe_template`, `list_presets`,
+   `build_design`, `load_design`, `analyze` (max 8 frequencies a call), `pattern`,
+   `export_design` (never overwrites), the prompt and the limits resource. G5 done: soil
+   presets live in `model::SOILS`, shared with the GUI, salt water added. Results are rounded
+   at the source so the agent does not quote 15 digits.
 2. **M2 jobs:** `plan_job`/`run_job` with tokens, `sweep`, `optimise`, progress, cancel.
 3. **M3 site + goals:** G2 `fit_to_site`, `explore`, G3, G4.
 4. **M4 end-fed:** G1, validated against real measurements before `optimise` lifts its
@@ -143,7 +152,7 @@ queries, asserting that every number in the final answer appears in a tool resul
 
 ## Open questions
 
-- Local stdio only, or also a streamable-HTTP mode so other machines/agents can use one
-  server? (Proposal: stdio first.)
-- Confirm threshold: 5 s of engine time, or a run count?
 - Should `explore` results be written to disk for the GUI's A/B overlay?
+- First live run (Claude Code headless, 2026-12-02, the two-trees EFHW): asked one grouped
+  round of questions with defaults before running anything, quoted only tool numbers,
+  withheld SWR as unreliable, listed assumptions and limits.
