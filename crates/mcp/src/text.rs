@@ -18,7 +18,7 @@ for whatever it lists under ask_user that the request did not answer. Offer the 
 6. The server may run on another computer: file paths in load_design, export_design and \
 render_design's save_to are on the server's machine. To bring in the user's file, pass its \
 contents to load_design as text; to hand one back, use export_design without a path.
-7. Designs are held in memory and lost when the server restarts. Keep export_design's \
+7. Designs are held in memory, the newest 200, and lost when the server restarts. Keep export_design's \
 text if a design must outlive the session, and load_design it back.
 8. To let the user turn the antenna round themselves, view_design shows it interactively \
 in clients with MCP Apps; you cannot see that view, so use render_design when you need to \
@@ -27,6 +27,10 @@ look at the design.
 intended. Take numbers from the tool results, never by measuring a picture.
 
 Workflow and wording: the design_antenna prompt.";
+
+pub const NO_FILES: &str = "\
+This server is reached over the network and does not touch files on its machine: \
+load_design takes text only, export_design returns text, render_design returns the picture.";
 
 pub const LIMITS_URI: &str = "wirecraft://limits";
 

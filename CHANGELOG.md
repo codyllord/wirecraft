@@ -11,6 +11,8 @@
 - `render_design` side and end views follow the antenna's longest horizontal wire
 - `view_design`: an interactive 3D view in clients with MCP Apps (Claude Desktop): drag to
   turn, zoom, side/end/top, pattern and current overlays
+- `wirecraft-mcp --http ADDR`: streamable HTTP beside stdio, behind a bearer token and a
+  Host allowlist; no file access over HTTP unless `--files`; sessions share designs
 - Salt water added to the ground presets
 
 ## 0.1.0 (2026-12-01)

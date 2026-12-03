@@ -22,13 +22,17 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-/// Designs are kept for the life of the session, and no longer.
+/// Designs are kept in memory for the life of the process; past this many the oldest go.
 const MAX_DESIGNS: usize = 200;
 
 #[derive(Clone)]
 pub struct Wirecraft {
     engine: PathBuf,
+    /// Shared by every clone, so every HTTP session (and the stateless requests of newer
+    /// protocol versions, which have no session) sees the same designs.
     designs: Arc<Mutex<Designs>>,
+    /// Whether tools may read and write files on this machine.
+    files: bool,
     tool_router: ToolRouter<Self>,
     prompt_router: PromptRouter<Self>,
 }
@@ -165,10 +169,11 @@ async fn blocking<T: Send + 'static>(
 
 #[tool_router]
 impl Wirecraft {
-    pub fn new(engine: PathBuf) -> Self {
+    pub fn new(engine: PathBuf, files: bool) -> Self {
         Wirecraft {
             engine,
             designs: Arc::default(),
+            files,
             tool_router: Self::tool_router(),
             prompt_router: Self::prompt_router(),
         }
@@ -176,10 +181,16 @@ impl Wirecraft {
 
     fn keep(&self, design: Design) -> Result<String, String> {
         let mut store = self.designs.lock().map_err(|_| "design store poisoned")?;
-        if store.by_id.len() >= MAX_DESIGNS {
-            return Err(format!(
-                "{MAX_DESIGNS} designs held; this session has made enough"
-            ));
+        while store.by_id.len() >= MAX_DESIGNS {
+            let oldest = store
+                .by_id
+                .keys()
+                .min_by_key(|k| k[1..].parse::<u32>().unwrap_or(0))
+                .cloned();
+            match oldest {
+                Some(k) => store.by_id.remove(&k),
+                None => break,
+            };
         }
         store.next += 1;
         let id = format!("d{}", store.next);
@@ -189,11 +200,23 @@ impl Wirecraft {
 
     fn get(&self, id: &str) -> Result<Design, String> {
         let store = self.designs.lock().map_err(|_| "design store poisoned")?;
-        store
-            .by_id
-            .get(id)
-            .cloned()
-            .ok_or_else(|| format!("no design {id:?}; build_design or load_design first"))
+        store.by_id.get(id).cloned().ok_or_else(|| {
+            format!(
+                "no design {id:?}: build_design or load_design first (the server keeps \
+                     the last {MAX_DESIGNS} designs, and none across a restart)"
+            )
+        })
+    }
+
+    fn files_allowed(&self, what: &str) -> Result<(), String> {
+        if self.files {
+            return Ok(());
+        }
+        Err(format!(
+            "this server does not read or write files on its machine, so {what} is off: \
+             pass the design as text to load_design, and leave out export_design's path \
+             and render_design's save_to"
+        ))
     }
 
     #[tool(
@@ -255,7 +278,10 @@ impl Wirecraft {
                 p.format.unwrap_or(design::TextFormat::Toml),
                 "text",
             )?,
-            (None, Some(path)) => design::load_design(Path::new(&path))?,
+            (None, Some(path)) => {
+                self.files_allowed("load_design's path")?;
+                design::load_design(Path::new(&path))?
+            }
             _ => return Err("give exactly one of text or path".into()),
         };
         let id = self.keep(d.clone())?;
@@ -315,6 +341,7 @@ impl Wirecraft {
                 text: Some(text),
             }));
         };
+        self.files_allowed("export_design's path")?;
         let path = PathBuf::from(path);
         if !path.is_absolute() {
             return Err("path must be absolute".into());
@@ -415,6 +442,9 @@ impl Wirecraft {
         Parameters(p): Parameters<RenderArgs>,
     ) -> Result<CallToolResult, String> {
         let d = self.get(&p.design_id)?;
+        if p.save_to.is_some() {
+            self.files_allowed("render_design's save_to")?;
+        }
         let save_to = match &p.save_to {
             Some(s) => {
                 let path = PathBuf::from(s);
@@ -507,7 +537,11 @@ impl ServerHandler for Wirecraft {
             "wirecraft",
             env!("CARGO_PKG_VERSION"),
         ))
-        .with_instructions(text::INSTRUCTIONS)
+        .with_instructions(if self.files {
+            text::INSTRUCTIONS.to_string()
+        } else {
+            format!("{}\n\n{}", text::INSTRUCTIONS, text::NO_FILES)
+        })
     }
 
     async fn list_resources(
