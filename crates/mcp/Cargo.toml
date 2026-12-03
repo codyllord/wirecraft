@@ -11,7 +11,8 @@ name = "wirecraft-mcp"
 path = "src/main.rs"
 
 [dependencies]
-rmcp = { version = "3.12.1", features = ["server", "transport-io", "macros"] }
+rmcp = { version = "3.12.1", features = ["server", "transport-io", "macros", "transport-streamable-http-server"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 model = { package = "wirecraft-model", path = "../model" }
 nec = { package = "wirecraft-nec", path = "../nec" }
 rf = { package = "wirecraft-rf", path = "../rf" }
@@ -19,7 +20,8 @@ view = { package = "wirecraft-view", path = "../view" }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-std"] }
+tokio-util = "0.7"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-std", "net", "signal"] }
 resvg = "0.50"
 epaint_default_fonts = "0.37"
 base64 = "0.22"

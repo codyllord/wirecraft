@@ -141,6 +141,16 @@ These are wirecraft changes, independent of MCP, and the MCP is only as grounded
    `export_design` (never overwrites), the prompt and the limits resource. G5 done: soil
    presets live in `model::SOILS`, shared with the GUI, salt water added. Results are rounded
    at the source so the agent does not quote 15 digits.
+1d. **Streamable HTTP (done, 2026-12-02):** `--http ADDR` serves `/mcp` with rmcp's
+   `StreamableHttpService` under axum. Auth is a static bearer token (constant-time compare,
+   24+ chars), mandatory off loopback; rmcp's Host check stays on, allowlist = loopback +
+   bound IP + hostname + `--allow-host`. One design store shared by every session, because
+   2026-07-28 clients are stateless (no session to hang designs on), so the token holder sees
+   all designs: single-user by design. Paths in load_design/export_design/save_to are
+   refused over HTTP unless `--files` (the token would otherwise grant file read/write as the
+   server's user). The store now evicts the oldest past 200 instead of refusing. Not done:
+   OAuth, which claude.ai custom connectors need; a public deployment would put nginx +
+   TLS in front and need an OAuth shim, a separate decision.
 1c. **Interactive viewer (done, 2026-12-02):** `view_design` is an MCP Apps tool (spec
    2026-01-26, `_meta.ui.resourceUri = ui://wirecraft/viewer`). The page is one
    self-contained HTML file (`crates/mcp/src/viewer.html`, no CDN, so the default CSP is
