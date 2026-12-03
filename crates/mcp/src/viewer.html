@@ -6,7 +6,7 @@
 <style>
   :root { color-scheme: light dark; --fg: #222; --faint: #b4b4b4; --bg: #ffffff; --panel: #f3f4f6; }
   :root.dark { --fg: #e6e6e6; --faint: #555a60; --bg: #1f2125; --panel: #2a2d32; }
-  html, body { margin: 0; background: transparent; color: var(--fg); font: 13px system-ui, sans-serif; }
+  html, body { min-height: 530px; margin: 0; background: transparent; color: var(--fg); font: 13px system-ui, sans-serif; }
   #wrap { padding: 6px; }
   #bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 6px; }
   #bar button, #bar label { background: var(--panel); color: var(--fg); border: 0; border-radius: 6px;
@@ -29,6 +29,7 @@
     <button id="top">Top</button>
     <label id="patternBox" class="off"><input type="checkbox" id="pattern" disabled>Pattern</label>
     <label id="currentBox" class="off"><input type="checkbox" id="current" disabled>Current</label>
+    <button id="full" hidden>Full screen</button>
     <span id="status">waiting for the host</span>
   </div>
   <canvas id="c"></canvas>
@@ -63,7 +64,10 @@ window.addEventListener("message", (event) => {
     if (s && s.wires) { scene = s; overlay = null; resetView(); loadOverlay(); }
     else status("no scene in the tool result");
   } else if (m.method === "ui/notifications/host-context-changed") {
-    applyTheme(m.params && m.params.theme);
+    const c = m.params || {};
+    if (c.theme) applyTheme(c.theme);
+    if (c.availableDisplayModes) hostModes = c.availableDisplayModes;
+    if (c.displayMode || c.availableDisplayModes) setMode(c.displayMode);
   } else if (m.method === "ui/notifications/tool-cancelled") {
     status("cancelled");
   } else if (m.method === "ui/resource-teardown") {
@@ -101,8 +105,25 @@ function applyTheme(theme) {
 function resized() {
   if (!initialized) return;
   notify("ui/notifications/size-changed",
-    { width: Math.ceil(window.innerWidth), height: document.body.scrollHeight });
+    { width: Math.ceil(window.innerWidth), height: Math.max(530, document.body.scrollHeight) });
 }
+
+// display modes: only ask for what the host says it has
+let hostModes = [], mode = "inline";
+async function requestMode(want) {
+  if (!hostModes.includes(want)) return;
+  const r = await request("ui/request-display-mode", { mode: want });
+  if (r.result && r.result.mode) setMode(r.result.mode);
+}
+function setMode(m) {
+  mode = m || mode;
+  const full = document.getElementById("full");
+  full.hidden = !hostModes.includes("fullscreen");
+  full.textContent = mode === "fullscreen" ? "Exit full screen" : "Full screen";
+  canvas.style.height = mode === "fullscreen" ? "calc(100vh - 80px)" : "470px";
+  draw();
+}
+document.getElementById("full").onclick = () => requestMode(mode === "fullscreen" ? "inline" : "fullscreen");
 
 // ---------------------------------------------------------------- view state
 const DEFAULT = { yaw: -0.6, pitch: 0.35 };
@@ -295,7 +316,7 @@ new ResizeObserver(() => { draw(); resized(); }).observe(document.body);
   const timer = setTimeout(() => status("no reply from the host"), 5000);
   const r = await request("ui/initialize", {
     appInfo: { name: "wirecraft-viewer", version: "1" },
-    appCapabilities: {},
+    appCapabilities: { availableDisplayModes: ["inline", "fullscreen"] },
     protocolVersion: "2026-01-26",
   });
   clearTimeout(timer);
@@ -304,8 +325,12 @@ new ResizeObserver(() => { draw(); resized(); }).observe(document.body);
   applyTheme(ctxInfo.theme);
   notify("ui/notifications/initialized", {});
   initialized = true;
+  hostModes = ctxInfo.availableDisplayModes || [];
+  setMode(ctxInfo.displayMode);
   status("waiting for the design");
+  // report a real height at once, then ask to be shown inline (some hosts start folded)
   resized();
+  requestMode("inline");
 })();
 </script>
 </body>
