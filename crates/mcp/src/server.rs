@@ -1,0 +1,331 @@
+//! The MCP face of `design`: tools, the workflow prompt and the limits resource.
+
+use crate::design::{self, BuildDesign, Cut, Design, Format};
+use crate::text;
+use rmcp::handler::server::router::prompt::PromptRouter;
+use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::wrapper::Parameters;
+use rmcp::model::{
+    ListResourcesResult, PaginatedRequestParams, PromptMessage, ReadResourceRequestParams,
+    ReadResourceResponse, ReadResourceResult, Resource, ResourceContents, Role, ServerCapabilities,
+    ServerConfig,
+};
+use rmcp::service::RequestContext;
+use rmcp::{
+    prompt, prompt_handler, prompt_router, tool, tool_handler, tool_router, ErrorData, Json,
+    RoleServer, ServerHandler,
+};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+/// Designs are kept for the life of the session, and no longer.
+const MAX_DESIGNS: usize = 200;
+
+#[derive(Clone)]
+pub struct Wirecraft {
+    engine: PathBuf,
+    designs: Arc<Mutex<Designs>>,
+    tool_router: ToolRouter<Self>,
+    prompt_router: PromptRouter<Self>,
+}
+
+#[derive(Default)]
+struct Designs {
+    next: u32,
+    by_id: HashMap<String, Design>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct DescribeTemplate {
+    /// Template kind from list_templates.
+    pub kind: String,
+    /// Main operating frequency, MHz.
+    pub freq_mhz: f64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct LoadDesign {
+    /// Absolute path of a wirecraft project (.toml) or NEC deck (.nec).
+    pub path: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct Analyze {
+    pub design_id: String,
+    /// MHz, at most 8.
+    pub freqs_mhz: Vec<f64>,
+    /// Transmitter power for the budget; default 100 W.
+    pub power_w: Option<f64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct PatternArgs {
+    pub design_id: String,
+    pub freq_mhz: f64,
+    pub cut: Cut,
+    /// Elevation cut: azimuth to cut through. Azimuth cut: elevation above the horizon.
+    /// Default: through the strongest direction.
+    pub through_deg: Option<f64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct ExportArgs {
+    pub design_id: String,
+    pub format: Format,
+    /// Needed for a .nec deck.
+    pub freq_mhz: Option<f64>,
+    /// Absolute path to write. An existing file is never overwritten. Left out, the text
+    /// comes back instead.
+    pub path: Option<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct Exported {
+    pub written_to: Option<String>,
+    pub text: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct DesignRequest {
+    /// The user's request, in their words.
+    pub request: String,
+}
+
+/// Engine runs are blocking subprocesses: keep them off the async workers.
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| format!("analysis task failed: {e}"))?
+}
+
+#[tool_router]
+impl Wirecraft {
+    pub fn new(engine: PathBuf) -> Self {
+        Wirecraft {
+            engine,
+            designs: Arc::default(),
+            tool_router: Self::tool_router(),
+            prompt_router: Self::prompt_router(),
+        }
+    }
+
+    fn keep(&self, design: Design) -> Result<String, String> {
+        let mut store = self.designs.lock().map_err(|_| "design store poisoned")?;
+        if store.by_id.len() >= MAX_DESIGNS {
+            return Err(format!(
+                "{MAX_DESIGNS} designs held; this session has made enough"
+            ));
+        }
+        store.next += 1;
+        let id = format!("d{}", store.next);
+        store.by_id.insert(id.clone(), design);
+        Ok(id)
+    }
+
+    fn get(&self, id: &str) -> Result<Design, String> {
+        let store = self.designs.lock().map_err(|_| "design store poisoned")?;
+        store
+            .by_id
+            .get(id)
+            .cloned()
+            .ok_or_else(|| format!("no design {id:?}; build_design or load_design first"))
+    }
+
+    #[tool(
+        description = "The antenna templates wirecraft can build, what each is, and \
+        its dimension keys. Instant."
+    )]
+    async fn list_templates(&self) -> Json<design::TemplateList> {
+        Json(design::list_templates())
+    }
+
+    #[tool(
+        description = "Starting dimensions of a template for a frequency, which of them \
+        depend on the site, and what to ask the user before building. Call before \
+        build_design. Instant."
+    )]
+    async fn describe_template(
+        &self,
+        Parameters(p): Parameters<DescribeTemplate>,
+    ) -> Result<Json<design::TemplateDetail>, String> {
+        design::describe_template(&p.kind, p.freq_mhz).map(Json)
+    }
+
+    #[tool(
+        description = "Named grounds, coax cables (with datasheet loss) and tuner types \
+        that build_design accepts. Instant."
+    )]
+    async fn list_presets(&self) -> Json<design::Presets> {
+        Json(design::list_presets())
+    }
+
+    #[tool(
+        description = "Build a design from a template: dimensions by key (others keep \
+        the template's starting values), ground, wire, feedline, transformer loss, tuner. \
+        Returns a design_id, the wire geometry, span and heights, and every assumption \
+        made. No engine run; instant."
+    )]
+    async fn build_design(
+        &self,
+        Parameters(b): Parameters<BuildDesign>,
+    ) -> Result<Json<design::DesignSummary>, String> {
+        let d = design::build_design(&b)?;
+        let id = self.keep(d.clone())?;
+        Ok(Json(design::summary(&id, &d)))
+    }
+
+    #[tool(
+        description = "Load a wirecraft project (.toml) or NEC deck (.nec) from disk as \
+        a design. Instant."
+    )]
+    async fn load_design(
+        &self,
+        Parameters(p): Parameters<LoadDesign>,
+    ) -> Result<Json<design::DesignSummary>, String> {
+        let d = design::load_design(Path::new(&p.path))?;
+        let id = self.keep(d.clone())?;
+        Ok(Json(design::summary(&id, &d)))
+    }
+
+    #[tool(
+        description = "Solve a design with NEC-2 at up to 8 frequencies, each on two \
+        meshes. Per frequency: feed impedance, SWR, loss split, peak gain and takeoff angle, \
+        power budget to the far field, and a reliable flag on each (false = did not \
+        converge, do not quote it as an answer). Typically 0.1-1 s per frequency; \
+        engine_seconds reports the time taken."
+    )]
+    async fn analyze(
+        &self,
+        Parameters(p): Parameters<Analyze>,
+    ) -> Result<Json<design::Analysis>, String> {
+        let d = self.get(&p.design_id)?;
+        let engine = self.engine.clone();
+        blocking(move || design::analyze(&engine, &p.design_id, &d, &p.freqs_mhz, p.power_w))
+            .await
+            .map(Json)
+    }
+
+    #[tool(
+        description = "One cut through a design's radiation pattern at a frequency: \
+        gain against elevation (takeoff angle) through an azimuth, or around the compass \
+        at an elevation. 5 degree steps. About as fast as one analyze frequency."
+    )]
+    async fn pattern(
+        &self,
+        Parameters(p): Parameters<PatternArgs>,
+    ) -> Result<Json<design::PatternOut>, String> {
+        let d = self.get(&p.design_id)?;
+        let engine = self.engine.clone();
+        blocking(move || {
+            design::pattern(&engine, &p.design_id, &d, p.freq_mhz, p.cut, p.through_deg)
+        })
+        .await
+        .map(Json)
+    }
+
+    #[tool(
+        description = "A design as a wirecraft project (.toml, opens in the app) or a \
+        NEC-2 deck (.nec). Writes to `path` if given (never overwriting), else returns \
+        the text. Instant."
+    )]
+    async fn export_design(
+        &self,
+        Parameters(p): Parameters<ExportArgs>,
+    ) -> Result<Json<Exported>, String> {
+        let d = self.get(&p.design_id)?;
+        let text = design::export(&d, p.format, p.freq_mhz)?;
+        let Some(path) = p.path else {
+            return Ok(Json(Exported {
+                written_to: None,
+                text: Some(text),
+            }));
+        };
+        let path = PathBuf::from(path);
+        if !path.is_absolute() {
+            return Err("path must be absolute".into());
+        }
+        write_new(&path, &text)?;
+        Ok(Json(Exported {
+            written_to: Some(path.display().to_string()),
+            text: None,
+        }))
+    }
+}
+
+/// Create `path` with `text`, refusing if it exists.
+fn write_new(path: &Path, text: &str) -> Result<(), String> {
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    f.write_all(text.as_bytes())
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+#[prompt_router]
+impl Wirecraft {
+    #[prompt(
+        name = "design_antenna",
+        description = "Design or analyse an antenna from a plain-language request, asking \
+            for missing details and grounding every number in wirecraft results."
+    )]
+    async fn design_antenna(&self, Parameters(p): Parameters<DesignRequest>) -> Vec<PromptMessage> {
+        vec![PromptMessage::new_text(
+            Role::User,
+            text::design_prompt(&p.request),
+        )]
+    }
+}
+
+#[tool_handler(router = self.tool_router)]
+#[prompt_handler(router = self.prompt_router)]
+impl ServerHandler for Wirecraft {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_prompts()
+                .enable_resources()
+                .build(),
+        )
+        .with_server_info(rmcp::model::Implementation::new(
+            "wirecraft",
+            env!("CARGO_PKG_VERSION"),
+        ))
+        .with_instructions(text::INSTRUCTIONS)
+    }
+
+    async fn list_resources(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, ErrorData> {
+        let limits = Resource::new(text::LIMITS_URI, "limits")
+            .with_description("What wirecraft's results do not cover. Read before advising.");
+        Ok(ListResourcesResult::with_all_items(vec![limits]))
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        if request.uri != text::LIMITS_URI {
+            return Err(ErrorData::resource_not_found(
+                format!("no resource {}", request.uri),
+                None,
+            ));
+        }
+        Ok(
+            ReadResourceResult::new(vec![ResourceContents::text(text::LIMITS, text::LIMITS_URI)])
+                .into(),
+        )
+    }
+}

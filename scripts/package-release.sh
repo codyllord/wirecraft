@@ -45,7 +45,7 @@ main() {
     fi
 
     for f in "$root/target/release/wirecraft" "$root/target/release/wirecraft-gui" \
-        "$prefix/bin/nec2++" "$prefix/COPYING"; do
+        "$root/target/release/wirecraft-mcp" "$prefix/bin/nec2++" "$prefix/COPYING"; do
         [[ -f $f ]] || {
             echo "missing $f (cargo build --release; scripts/build-necpp.sh)" >&2
             return 1
@@ -65,7 +65,7 @@ main() {
 
     if [[ $os == linux ]]; then
         install -m 755 "$root/target/release/wirecraft" "$root/target/release/wirecraft-gui" \
-            "$prefix/bin/nec2++" "$top/"
+            "$root/target/release/wirecraft-mcp" "$prefix/bin/nec2++" "$top/"
         tar -C "$stage" -czf "$root/dist/$name.tar.gz" "$name"
         echo "$root/dist/$name.tar.gz"
     else
@@ -73,10 +73,11 @@ main() {
         mkdir -p "$app/Contents/MacOS" "$top/cli"
         sed "s/@VERSION@/$version/" "$root/packaging/macos/Info.plist" >"$app/Contents/Info.plist"
         install -m 755 "$root/target/release/wirecraft-gui" "$prefix/bin/nec2++" "$app/Contents/MacOS/"
-        install -m 755 "$root/target/release/wirecraft" "$prefix/bin/nec2++" "$top/cli/"
+        install -m 755 "$root/target/release/wirecraft" "$root/target/release/wirecraft-mcp" \
+            "$prefix/bin/nec2++" "$top/cli/"
         # ad-hoc signature: Apple Silicon refuses to run unsigned code
         codesign --force --deep --sign - "$app"
-        codesign --force --sign - "$top/cli/wirecraft" "$top/cli/nec2++"
+        codesign --force --sign - "$top/cli/wirecraft" "$top/cli/wirecraft-mcp" "$top/cli/nec2++"
         ditto -c -k --keepParent "$top" "$root/dist/$name.zip"
         echo "$root/dist/$name.zip"
     fi

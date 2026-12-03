@@ -3,48 +3,27 @@
 use crate::app::{App, Source};
 use crate::{loads, optimise};
 use egui::{ComboBox, DragValue, Ui};
-use model::{Field, Ground, Kind, Template};
+use model::{Field, Ground, Kind, Soil, Template, SOILS};
 
 /// A half wave at the lowest frequency is about 1.5 km.
 const MAX_LENGTH_M: f64 = 100_000.0;
-pub const COPPER_S_M: f64 = 5.8e7;
-
-/// Name, permittivity and conductivity (S/m) of common soils.
-const SOILS: [(&str, f64, f64); 3] = [
-    ("Poor ground", 5.0, 0.001),
-    ("Average ground", 13.0, 0.005),
-    ("Good ground", 20.0, 0.03),
-];
+pub use model::COPPER_S_M;
 
 pub fn ground_label(ground: Ground) -> &'static str {
     match ground {
         Ground::Free {} => "Free space",
         Ground::Perfect {} => "Perfect ground",
-        Ground::Real {
-            permittivity,
-            conductivity_s_m,
-        } => SOILS
-            .iter()
-            .find(|s| (s.1, s.2) == (permittivity, conductivity_s_m))
-            .map_or("Custom ground", |s| s.0),
+        real @ Ground::Real { .. } => Soil::of(real).map_or("Custom ground", |s| s.label),
     }
 }
 
 pub fn average_ground() -> Ground {
-    Ground::Real {
-        permittivity: SOILS[1].1,
-        conductivity_s_m: SOILS[1].2,
-    }
+    SOILS[1].ground()
 }
 
 fn ground_picker(ui: &mut Ui, ground: &mut Ground) -> bool {
     let before = ground_label(*ground);
-    let soils = SOILS
-        .iter()
-        .map(|&(_, permittivity, conductivity_s_m)| Ground::Real {
-            permittivity,
-            conductivity_s_m,
-        });
+    let soils = SOILS.iter().map(Soil::ground);
     let mut changed = false;
     ComboBox::from_id_salt("ground")
         .selected_text(before)

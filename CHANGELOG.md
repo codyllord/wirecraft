@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `wirecraft-mcp`: an MCP server on stdio so AI agents can build and analyse designs from
+  engine results, with convergence flags and assumptions on every result
+- Salt water added to the ground presets
+
 ## 0.1.0 (2026-12-01)
 
 First public release.
