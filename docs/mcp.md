@@ -145,7 +145,10 @@ These are wirecraft changes, independent of MCP, and the MCP is only as grounded
    to PNG (`resvg`, the app's own Ubuntu Light font, so it looks the same on every machine).
    Views oblique/side/end/top or any turn and tilt; optional pattern or current overlay
    (one two-mesh solve); `save_to` a .png/.svg (never overwrites), `include_svg` for
-   artifacts. The scene geometry moved from the GUI into `crates/view`, so the app and the
+   artifacts. Side/end follow the longest horizontal wire (a dipole lies along y). First
+   remote use (Claude Desktop on the laptop, server on .77 over ssh) showed paths are on
+   the server's disk and designs die with the process: load_design now takes `text`, and
+   the instructions tell the agent to keep export_design's text. The scene geometry moved from the GUI into `crates/view`, so the app and the
    server cannot drift apart. Later: an interactive view through MCP Apps, where clients
    support it.
 2. **M2 jobs:** `plan_job`/`run_job` with tokens, `sweep`, `optimise`, progress, cancel.

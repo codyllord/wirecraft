@@ -268,7 +268,12 @@ impl Pen {
     }
 
     fn person(&mut self, feet: Point) {
-        let at = |dx: f64, z: f64| [feet[0] + dx * PERSON_M, feet[1], z * PERSON_M];
+        // in the picture's plane, so the figure faces the viewer from any turn
+        let (s, c) = self.camera.angle.yaw.sin_cos();
+        let at = |dx: f64, z: f64| {
+            let d = dx * PERSON_M;
+            [feet[0] + d * c, feet[1] - d * s, z * PERSON_M]
+        };
         for (a, b) in [
             (at(-0.12, 0.0), at(0.0, 0.45)),
             (at(0.12, 0.0), at(0.0, 0.45)),

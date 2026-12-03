@@ -15,7 +15,12 @@ assumed, and ask about any marked as a site choice before treating a design as t
 4. Before building a design, call describe_template and ask the user, in one grouped round, \
 for whatever it lists under ask_user that the request did not answer. Offer the defaults.
 5. Read wirecraft://limits before advising on anything it covers.
-6. render_design pictures are for showing the user and checking the geometry looks as \
+6. The server may run on another computer: file paths in load_design, export_design and \
+render_design's save_to are on the server's machine. To bring in the user's file, pass its \
+contents to load_design as text; to hand one back, use export_design without a path.
+7. Designs are held in memory and lost when the server restarts. Keep export_design's \
+text if a design must outlive the session, and load_design it back.
+8. render_design pictures are for showing the user and checking the geometry looks as \
 intended. Take numbers from the tool results, never by measuring a picture.
 
 Workflow and wording: the design_antenna prompt.";
