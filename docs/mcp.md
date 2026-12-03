@@ -141,6 +141,17 @@ These are wirecraft changes, independent of MCP, and the MCP is only as grounded
    `export_design` (never overwrites), the prompt and the limits resource. G5 done: soil
    presets live in `model::SOILS`, shared with the GUI, salt water added. Results are rounded
    at the source so the agent does not quote 15 digits.
+1c. **Interactive viewer (done, 2026-12-02):** `view_design` is an MCP Apps tool (spec
+   2026-01-26, `_meta.ui.resourceUri = ui://wirecraft/viewer`). The page is one
+   self-contained HTML file (`crates/mcp/src/viewer.html`, no CDN, so the default CSP is
+   fine), a canvas port of the SVG renderer: drag to turn, wheel zoom, right/shift-drag pan,
+   3D/Side/End/Top, Pattern/Current toggles, host light/dark theme. The model gets only the
+   ~1.5 KB scene (`viewer::scene`); the page fetches the ~140 KB overlay itself through
+   `viewer_overlay`, marked `visibility: ["app"]` so it stays out of the model's context.
+   Probe first (branch mcp-apps-probe, unmerged): Claude Desktop's Linux build supports it.
+   Handshake gotchas: `ui/initialize` takes `appInfo` (the spec's snippet says
+   `clientInfo`), and the view must send nothing, not even size-changed, before
+   `ui/notifications/initialized`, or the host leaves it at "Rendering widget" forever.
 1b. **M1.5 pictures (done):** `render_design` draws the app's 3D view as SVG and rasterises it
    to PNG (`resvg`, the app's own Ubuntu Light font, so it looks the same on every machine).
    Views oblique/side/end/top or any turn and tilt; optional pattern or current overlay

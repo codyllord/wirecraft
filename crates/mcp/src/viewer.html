@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>wirecraft viewer</title>
+<style>
+  :root { color-scheme: light dark; --fg: #222; --faint: #b4b4b4; --bg: #ffffff; --panel: #f3f4f6; }
+  :root.dark { --fg: #e6e6e6; --faint: #555a60; --bg: #1f2125; --panel: #2a2d32; }
+  html, body { margin: 0; background: transparent; color: var(--fg); font: 13px system-ui, sans-serif; }
+  #wrap { padding: 6px; }
+  #bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 6px; }
+  #bar button, #bar label { background: var(--panel); color: var(--fg); border: 0; border-radius: 6px;
+    padding: 4px 9px; font: inherit; cursor: pointer; user-select: none; }
+  #bar label.off { opacity: 0.45; cursor: default; }
+  #bar input { margin: 0 4px 0 0; vertical-align: -1px; }
+  #status { margin-left: auto; opacity: 0.75; font-size: 12px; }
+  canvas { display: block; width: 100%; height: 470px; border-radius: 8px; background: var(--bg);
+    cursor: grab; touch-action: none; }
+  canvas.dragging { cursor: grabbing; }
+  #hint { font-size: 11px; opacity: 0.6; margin-top: 4px; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="bar">
+    <button id="oblique">3D</button>
+    <button id="side">Side</button>
+    <button id="end">End</button>
+    <button id="top">Top</button>
+    <label id="patternBox" class="off"><input type="checkbox" id="pattern" disabled>Pattern</label>
+    <label id="currentBox" class="off"><input type="checkbox" id="current" disabled>Current</label>
+    <span id="status">waiting for the host</span>
+  </div>
+  <canvas id="c"></canvas>
+  <div id="hint">drag to turn · scroll to zoom · right-drag or shift-drag to move · double-click to reset</div>
+</div>
+<script>
+"use strict";
+// ---------------------------------------------------------------- host connection
+// MCP Apps 2026-01-26. The view must not send anything before the handshake is done.
+let nextId = 0, initialized = false;
+const pending = new Map();
+function send(m) { window.parent.postMessage(m, "*"); }
+function request(method, params) {
+  return new Promise((resolve) => { const id = ++nextId; pending.set(id, resolve);
+    send({ jsonrpc: "2.0", id, method, params }); });
+}
+function notify(method, params) { send({ jsonrpc: "2.0", method, params }); }
+const statusEl = document.getElementById("status");
+function status(text) { statusEl.textContent = text; }
+window.addEventListener("error", (e) => status("view error: " + e.message));
+
+let scene = null, overlay = null;
+window.addEventListener("message", (event) => {
+  if (event.source !== window.parent) return;
+  const m = event.data;
+  if (!m || m.jsonrpc !== "2.0") return;
+  if (m.id !== undefined && !m.method && pending.has(m.id)) {
+    pending.get(m.id)(m); pending.delete(m.id); return;
+  }
+  if (m.method === "ui/notifications/tool-result") {
+    const s = m.params && m.params.structuredContent;
+    if (s && s.wires) { scene = s; overlay = null; resetView(); loadOverlay(); }
+    else status("no scene in the tool result");
+  } else if (m.method === "ui/notifications/host-context-changed") {
+    applyTheme(m.params && m.params.theme);
+  } else if (m.method === "ui/notifications/tool-cancelled") {
+    status("cancelled");
+  } else if (m.method === "ui/resource-teardown") {
+    send({ jsonrpc: "2.0", id: m.id, result: {} });
+  }
+});
+
+async function loadOverlay() {
+  const freq = scene.freq_mhz;
+  if (freq == null) { status(scene.title + " (no frequency, so no pattern)"); draw(); return; }
+  status("solving at " + freq + " MHz…"); draw();
+  const r = await request("tools/call",
+    { name: "viewer_overlay", arguments: { design_id: scene.design_id, freq_mhz: freq } });
+  const result = r.result || {};
+  if (r.error || result.isError || !result.structuredContent) {
+    const why = r.error ? r.error.message : (result.content && result.content[0] && result.content[0].text);
+    status("pattern unavailable: " + (why || "no data")); draw(); return;
+  }
+  overlay = result.structuredContent;
+  for (const id of ["pattern", "current"]) {
+    document.getElementById(id).disabled = false;
+    document.getElementById(id + "Box").classList.remove("off");
+  }
+  document.getElementById("pattern").checked = true;
+  status(freq + " MHz" + (overlay.reliable ? "" : " · pattern NOT converged, shape unreliable"));
+  draw();
+}
+
+function applyTheme(theme) {
+  const dark = theme ? theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+  document.documentElement.classList.toggle("dark", dark);
+  draw();
+}
+
+function resized() {
+  if (!initialized) return;
+  notify("ui/notifications/size-changed",
+    { width: Math.ceil(window.innerWidth), height: document.body.scrollHeight });
+}
+
+// ---------------------------------------------------------------- view state
+const DEFAULT = { yaw: -0.6, pitch: 0.35 };
+let view = { yaw: DEFAULT.yaw, pitch: DEFAULT.pitch, zoom: 1, panX: 0, panY: 0 };
+function resetView() { view = { yaw: DEFAULT.yaw, pitch: DEFAULT.pitch, zoom: 1, panX: 0, panY: 0 }; draw(); }
+
+// turn that puts the longest horizontal wire across the picture, as render_design does
+function sideYaw() {
+  let best = null, run = 1e-6;
+  for (const w of scene.wires) {
+    const r = Math.hypot(w.end[0] - w.start[0], w.end[1] - w.start[1]);
+    if (r > run) { run = r; best = w; }
+  }
+  if (!best) return 0;
+  let yaw = Math.atan2(-(best.end[1] - best.start[1]), best.end[0] - best.start[0]);
+  if (yaw > Math.PI / 2) yaw -= Math.PI; else if (yaw <= -Math.PI / 2) yaw += Math.PI;
+  return yaw;
+}
+function preset(yaw, pitch) { view = { yaw, pitch, zoom: 1, panX: 0, panY: 0 }; draw(); }
+document.getElementById("oblique").onclick = () => resetView();
+document.getElementById("side").onclick = () => scene && preset(sideYaw(), 0);
+document.getElementById("end").onclick = () => scene && preset(sideYaw() - Math.PI / 2, 0);
+document.getElementById("top").onclick = () => preset(0, Math.PI / 2);
+document.getElementById("pattern").onchange = draw;
+document.getElementById("current").onchange = draw;
+
+function project(p) {
+  const sy = Math.sin(view.yaw), cy = Math.cos(view.yaw), sp = Math.sin(view.pitch), cp = Math.cos(view.pitch);
+  const right = p[0] * cy - p[1] * sy, depth = p[0] * sy + p[1] * cy;
+  return [right, p[2] * cp + depth * sp];
+}
+function depthOf(p) {
+  const sy = Math.sin(view.yaw), cy = Math.cos(view.yaw), sp = Math.sin(view.pitch), cp = Math.cos(view.pitch);
+  return (p[0] * sy + p[1] * cy) * cp - p[2] * sp;
+}
+
+// ---------------------------------------------------------------- painting
+const canvas = document.getElementById("c");
+const ctx = canvas.getContext("2d");
+const WIRE = "#f08c28", FEED = "#3caafa", LOAD = "#aa6edc";
+const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+let cam = null, taken = [];
+
+function fit(w, h, keyPx) {
+  let lx = Infinity, ly = Infinity, hx = -Infinity, hy = -Infinity;
+  for (const p of scene.frame) { const [x, y] = project(p);
+    lx = Math.min(lx, x); hx = Math.max(hx, x); ly = Math.min(ly, y); hy = Math.max(hy, y); }
+  const top = 52;
+  const scale = Math.min((w - 140 - keyPx) / Math.max(hx - lx, 1e-6), (h - top - 50) / Math.max(hy - ly, 1e-6));
+  cam = { scale: scale * view.zoom, mx: (lx + hx) / 2, my: (ly + hy) / 2,
+          cx: keyPx + (w - keyPx) / 2 + view.panX, cy: top + (h - top) / 2 + view.panY };
+}
+function screen(p) { const [x, y] = project(p); return [cam.cx + (x - cam.mx) * cam.scale, cam.cy - (y - cam.my) * cam.scale]; }
+function line(a, b, colour, width, dash) {
+  const p = screen(a), q = screen(b);
+  ctx.strokeStyle = colour; ctx.lineWidth = width; ctx.setLineDash(dash || []);
+  ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.lineTo(q[0], q[1]); ctx.stroke(); ctx.setLineDash([]);
+}
+function dot(at, r, colour) { const p = screen(at); ctx.fillStyle = colour; ctx.beginPath(); ctx.arc(p[0], p[1], r, 0, 2 * Math.PI); ctx.fill(); }
+function rawText(x, y, text, colour) {
+  ctx.lineWidth = 3; ctx.lineJoin = "round"; ctx.strokeStyle = css("--bg"); ctx.strokeText(text, x, y);
+  ctx.fillStyle = colour; ctx.fillText(text, x, y);
+}
+// a label beside a model point, moved a line up or down if it would cover an earlier one
+function text(at, dx, dy, anchor, label, colour) {
+  const p = screen(at), w = ctx.measureText(label).width, h = 15;
+  let x = p[0] + dx, y = p[1] + dy;
+  if (anchor.includes("right")) x -= w; else if (anchor.includes("center")) x -= w / 2;
+  if (anchor.includes("bottom")) y -= h; else if (anchor.includes("middle")) y -= h / 2;
+  let spot = { x, y, w, h };
+  for (let i = 0; i < 12; i++) {
+    const steps = Math.floor((i + 1) / 2) * (i % 2 === 1 ? 1 : -1);
+    const s = { x, y: y + steps * h, w, h };
+    if (!taken.some((t) => s.x < t.x + t.w - 1 && t.x < s.x + s.w - 1 && s.y < t.y + t.h - 1 && t.y < s.y + s.h - 1)) { spot = s; break; }
+  }
+  taken.push(spot);
+  rawText(spot.x, spot.y + 11, label, colour);
+}
+
+function draw() {
+  const dpr = window.devicePixelRatio || 1, w = canvas.clientWidth, h = canvas.clientHeight;
+  canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  ctx.font = "12px system-ui, sans-serif";
+  if (!scene) return;
+  const fg = css("--fg"), faint = css("--faint");
+  const showPattern = overlay && document.getElementById("pattern").checked;
+  const showCurrent = overlay && document.getElementById("current").checked;
+  fit(w, h, showPattern ? 64 : 0);
+  taken = [{ x: 0, y: 0, w, h: 48 }];
+  const f = scene.floor;
+  // floor and grid
+  const corners = [[f.x[0], f.y[0], f.z], [f.x[1], f.y[0], f.z], [f.x[1], f.y[1], f.z], [f.x[0], f.y[1], f.z]];
+  const tint = { free: null, perfect: "rgba(120,130,150,0.25)", real: "rgba(110,140,70,0.25)" }[scene.ground];
+  if (tint) { ctx.fillStyle = tint; ctx.beginPath();
+    corners.map(screen).forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); ctx.fill(); }
+  const lines = (lo, hi) => { const out = [], n = Math.round((hi - lo) / f.step); for (let i = 0; i <= n; i++) out.push(lo + f.step * i); return out; };
+  for (const x of lines(f.x[0], f.x[1])) line([x, f.y[0], f.z], [x, f.y[1], f.z], faint, 1);
+  for (const y of lines(f.y[0], f.y[1])) line([f.x[0], y, f.z], [f.x[1], y, f.z], faint, 1);
+  // axes, skipping any seen end on
+  const origin = [f.x[0], f.y[0], f.z], len = 1.5 * f.step;
+  for (const [d, label, colour] of [[[len, 0, 0], "x (azimuth 0°)", "#dc5a50"], [[0, len, 0], "y (azimuth 90°)", "#5ab45a"], [[0, 0, len], "up", "#648cf0"]]) {
+    const tip = origin.map((v, i) => v + d[i]), a = screen(origin), b = screen(tip);
+    if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 8) continue;
+    line(origin, tip, colour, 2); text(tip, 0, 0, "center bottom", label, colour);
+  }
+  // pattern surface, far patches first
+  if (showPattern) {
+    const order = overlay.patches.map((p, i) => [p[0].reduce((s, c) => s + depthOf(c), 0), i]).sort((a, b) => b[0] - a[0]);
+    ctx.globalAlpha = 0.6;
+    for (const [, i] of order) { const [cs, colour] = overlay.patches[i];
+      ctx.fillStyle = colour; ctx.beginPath(); cs.map(screen).forEach(([x, y], k) => k ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); ctx.fill(); }
+    ctx.globalAlpha = 1;
+    const top = 70, tall = Math.min(200, Math.max(40, h - top - 30)), step = tall / overlay.key.length;
+    overlay.key.forEach((c, i) => { ctx.fillStyle = c; ctx.fillRect(8, top + step * i, 10, step + 0.5); });
+    for (const below of [0, 10, 20, 30]) rawText(22, top + tall * below / overlay.range_db + 4, (overlay.max_dbi - below).toFixed(0) + " dBi", fg);
+  }
+  // heights above ground
+  for (const m of scene.heights) {
+    const foot = [m.at[0], m.at[1], 0];
+    line(foot, m.at, "#888888", 1, [4, 4]);
+    text([m.at[0], m.at[1], m.at[2] / 2], 5, 0, "left middle", m.text, fg);
+  }
+  // scale figure, facing the viewer
+  if (scene.person) {
+    const s = Math.sin(view.yaw), c = Math.cos(view.yaw), P = scene.person_m, ft = scene.person;
+    const at = (dx, z) => [ft[0] + dx * P * c, ft[1] - dx * P * s, z * P];
+    for (const [a, b] of [[at(-0.12, 0), at(0, 0.45)], [at(0.12, 0), at(0, 0.45)], [at(0, 0.45), at(0, 0.8)], [at(-0.18, 0.6), at(0, 0.75)], [at(0.18, 0.6), at(0, 0.75)]]) line(a, b, fg, 1.5);
+    const head = screen(at(0, 0.9)), r = Math.max(1.5, Math.abs(head[1] - screen(at(0, 1))[1]));
+    ctx.strokeStyle = fg; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(head[0], head[1], r, 0, 2 * Math.PI); ctx.stroke();
+    text(ft, 0, 3, "center top", "person " + P + " m", fg);
+  }
+  // boom
+  if (scene.boom) {
+    for (let i = 0; i + 1 < scene.boom.length; i++) line(scene.boom[i], scene.boom[i + 1], fg, 2);
+    for (const l of scene.boom_labels) text(l.at, 0, 4, "center top", l.text, fg);
+    text(scene.boom[scene.boom.length - 1], 8, 4, "left top", "boom (not simulated)", fg);
+  }
+  ctx.lineCap = "round";
+  for (const wire of scene.wires) line(wire.start, wire.end, WIRE, 3);
+  // current along the wires
+  if (showCurrent) {
+    for (const run of overlay.currents) {
+      for (let i = 0; i + 1 < run.length; i++) {
+        line(run[i].at, run[i + 1].at, run[i].colour, 4);
+        line(run[i].out, run[i + 1].out, fg, 1.5);
+      }
+      run.forEach((s, i) => { if (i % 3 === 0) { ctx.globalAlpha = 0.35; line(s.at, s.out, fg, 1); ctx.globalAlpha = 1; } });
+    }
+    if (overlay.most_current) text(overlay.most_current, 0, -4, "center bottom", "most current", fg);
+  }
+  // markers and names last, so nothing covers them
+  for (const l of scene.wire_labels) text(l.at, 4, -4, "left bottom", l.text, WIRE);
+  for (const p of scene.loads) dot(p, 4, LOAD);
+  if (scene.feed) { dot(scene.feed, 5, FEED); text(scene.feed, -8, -4, "right bottom", "feed", FEED); }
+  // notes
+  const notes = [scene.title + (scene.freq_mhz != null && overlay ? ", " + scene.freq_mhz + " MHz" : ""),
+                 scene.ground_label + ", " + scene.grid_label];
+  if (showPattern) notes.push("pattern: shape and gain only, its size means nothing in metres");
+  else if (showCurrent) notes.push("current: wire colour and curve height are relative");
+  notes.forEach((n, i) => rawText(8, 16 + 15 * i, n, fg));
+}
+
+// ---------------------------------------------------------------- input
+let drag = null;
+canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+canvas.addEventListener("pointerdown", (e) => {
+  drag = { x: e.clientX, y: e.clientY, pan: e.button === 2 || e.shiftKey };
+  canvas.setPointerCapture(e.pointerId); canvas.classList.add("dragging");
+});
+canvas.addEventListener("pointerup", () => { drag = null; canvas.classList.remove("dragging"); });
+canvas.addEventListener("pointermove", (e) => {
+  if (!drag) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+  if (drag.pan) { view.panX += dx; view.panY += dy; }
+  else { view.yaw += dx * 0.01; view.pitch = Math.min(Math.PI / 2, Math.max(0, view.pitch + dy * 0.01)); }
+  drag.x = e.clientX; drag.y = e.clientY; draw();
+});
+canvas.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  view.zoom = Math.min(20, Math.max(0.25, view.zoom * Math.exp(-e.deltaY * 0.0015))); draw();
+}, { passive: false });
+canvas.addEventListener("dblclick", resetView);
+new ResizeObserver(() => { draw(); resized(); }).observe(document.body);
+
+// ---------------------------------------------------------------- start
+(async () => {
+  applyTheme(null);
+  const timer = setTimeout(() => status("no reply from the host"), 5000);
+  const r = await request("ui/initialize", {
+    appInfo: { name: "wirecraft-viewer", version: "1" },
+    appCapabilities: {},
+    protocolVersion: "2026-01-26",
+  });
+  clearTimeout(timer);
+  if (r.error) { status("host refused the view: " + r.error.message); return; }
+  const ctxInfo = (r.result && r.result.hostContext) || {};
+  applyTheme(ctxInfo.theme);
+  notify("ui/notifications/initialized", {});
+  initialized = true;
+  status("waiting for the design");
+  resized();
+})();
+</script>
+</body>
+</html>

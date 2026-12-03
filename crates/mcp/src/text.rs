@@ -20,7 +20,10 @@ render_design's save_to are on the server's machine. To bring in the user's file
 contents to load_design as text; to hand one back, use export_design without a path.
 7. Designs are held in memory and lost when the server restarts. Keep export_design's \
 text if a design must outlive the session, and load_design it back.
-8. render_design pictures are for showing the user and checking the geometry looks as \
+8. To let the user turn the antenna round themselves, view_design shows it interactively \
+in clients with MCP Apps; you cannot see that view, so use render_design when you need to \
+look at the design.
+9. render_design pictures are for showing the user and checking the geometry looks as \
 intended. Take numbers from the tool results, never by measuring a picture.
 
 Workflow and wording: the design_antenna prompt.";

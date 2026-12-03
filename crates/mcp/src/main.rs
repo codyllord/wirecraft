@@ -6,6 +6,7 @@ mod design;
 mod render;
 mod server;
 mod text;
+mod viewer;
 
 use rmcp::ServiceExt;
 use std::process::ExitCode;
