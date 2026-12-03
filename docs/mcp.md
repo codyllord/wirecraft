@@ -1,6 +1,6 @@
 # Driving wirecraft from an agent (MCP) — design
 
-Status: M1 built 2026-12-02 (`crates/mcp`). M2-M4 not started.
+Status: M1 and M1.5 (pictures) built 2026-12-02 (`crates/mcp`). M2-M4 not started.
 
 Decided 2026-12-02: stdio transport now, streamable HTTP later; confirm threshold 5 s of
 estimated engine time; M1 before the end-fed fix.
@@ -141,6 +141,13 @@ These are wirecraft changes, independent of MCP, and the MCP is only as grounded
    `export_design` (never overwrites), the prompt and the limits resource. G5 done: soil
    presets live in `model::SOILS`, shared with the GUI, salt water added. Results are rounded
    at the source so the agent does not quote 15 digits.
+1b. **M1.5 pictures (done):** `render_design` draws the app's 3D view as SVG and rasterises it
+   to PNG (`resvg`, the app's own Ubuntu Light font, so it looks the same on every machine).
+   Views oblique/side/end/top or any turn and tilt; optional pattern or current overlay
+   (one two-mesh solve); `save_to` a .png/.svg (never overwrites), `include_svg` for
+   artifacts. The scene geometry moved from the GUI into `crates/view`, so the app and the
+   server cannot drift apart. Later: an interactive view through MCP Apps, where clients
+   support it.
 2. **M2 jobs:** `plan_job`/`run_job` with tokens, `sweep`, `optimise`, progress, cancel.
 3. **M3 site + goals:** G2 `fit_to_site`, `explore`, G3, G4.
 4. **M4 end-fed:** G1, validated against real measurements before `optimise` lifts its

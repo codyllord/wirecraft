@@ -207,16 +207,6 @@ impl Pen<'_> {
     }
 }
 
-/// Centre of the box around the wires: what zooming closes on.
-fn middle_of(a: &Antenna) -> Point {
-    let ends = || a.wires.iter().flat_map(|w| [w.start, w.end]);
-    [0, 1, 2].map(|i| {
-        let low = ends().map(|p| p[i]).fold(f64::INFINITY, f64::min);
-        let high = ends().map(|p| p[i]).fold(f64::NEG_INFINITY, f64::max);
-        (low + high) / 2.0
-    })
-}
-
 pub fn scene(
     painter: &Painter,
     rect: Rect,
@@ -247,7 +237,7 @@ pub fn scene(
     let pen = Pen {
         painter: &painter,
         taken: RefCell::new(Vec::new()),
-        camera: Camera::fit(view, &points, middle_of(a), rect),
+        camera: Camera::fit(view, &points, view::middle_of(a), rect),
         colours,
     };
     pen.floor(&floor, a.ground);

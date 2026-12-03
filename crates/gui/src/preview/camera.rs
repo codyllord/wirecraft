@@ -2,6 +2,7 @@
 
 use super::scene::Point;
 use egui::{Pos2, Rect, Vec2};
+use view::Angle;
 
 #[derive(Clone, Copy)]
 pub struct View {
@@ -19,8 +20,8 @@ pub struct View {
 impl Default for View {
     fn default() -> Self {
         View {
-            yaw: -0.6,
-            pitch: 0.35,
+            yaw: view::angle::DEFAULT_YAW,
+            pitch: view::angle::DEFAULT_PITCH,
             zoom: 1.0,
             pan: Vec2::ZERO,
             close_up: false,
@@ -55,20 +56,21 @@ impl View {
         self.zoom = (self.zoom * (scroll * 0.002).exp()).clamp(0.25, 20.0);
     }
 
+    fn angle(self) -> Angle {
+        Angle {
+            yaw: self.yaw,
+            pitch: self.pitch,
+        }
+    }
+
     /// Model coordinates to (right, up) on screen, in metres.
     fn project(self, p: Point) -> (f64, f64) {
-        let (sy, cy) = self.yaw.sin_cos();
-        let (sp, cp) = self.pitch.sin_cos();
-        let right = p[0] * cy - p[1] * sy;
-        let depth = p[0] * sy + p[1] * cy;
-        (right, p[2] * cp + depth * sp)
+        self.angle().project(p)
     }
 
     /// How far away a point is along the line of sight; bigger is farther.
     pub fn depth(self, p: Point) -> f64 {
-        let (sy, cy) = self.yaw.sin_cos();
-        let (sp, cp) = self.pitch.sin_cos();
-        (p[0] * sy + p[1] * cy) * cp - p[2] * sp
+        self.angle().depth(p)
     }
 }
 

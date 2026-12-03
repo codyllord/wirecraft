@@ -1,11 +1,10 @@
 //! 3D view of the antenna: orthographic, drag to turn, scroll to zoom.
 
 mod camera;
-mod current;
 mod draw;
 mod overlay;
-mod pattern;
-mod scene;
+
+use view::{current, pattern, scene};
 
 pub use camera::View;
 

@@ -2,7 +2,7 @@
 
 use super::current;
 use super::draw::Pen;
-use super::pattern::{colour, Surface, RANGE_DB};
+use super::pattern::{self, shade, Surface, RANGE_DB};
 use super::scene::{Floor, Point};
 use egui::{Align2, Color32, FontId, Mesh, Pos2, Rect, Shape, Stroke, Vec2};
 use model::Antenna;
@@ -10,23 +10,10 @@ use nec::FreqResult;
 
 const SURFACE_ALPHA: u8 = 150;
 
-/// How brightly a patch is lit by a fixed lamp, for a sense of shape.
-fn shade(c: [Point; 4]) -> f64 {
-    let d = |a: Point, b: Point| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-    // diagonals, so a patch pinched to a triangle at a pole still has a normal
-    let (u, v) = (d(c[2], c[0]), d(c[3], c[1]));
-    let n = [
-        u[1] * v[2] - u[2] * v[1],
-        u[2] * v[0] - u[0] * v[2],
-        u[0] * v[1] - u[1] * v[0],
-    ];
-    let length = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-    if length == 0.0 {
-        return 1.0;
-    }
-    let lamp = [0.36, -0.48, 0.8];
-    let facing = (n[0] * lamp[0] + n[1] * lamp[1] + n[2] * lamp[2]) / length;
-    0.55 + 0.45 * facing.abs()
+/// The shared colour scale, for egui.
+fn colour(level: f64) -> Color32 {
+    let [r, g, b] = pattern::colour(level);
+    Color32::from_rgb(r, g, b)
 }
 
 impl Pen<'_> {
@@ -114,22 +101,5 @@ impl Pen<'_> {
             let text = self.colours.text;
             self.text(at, above, Align2::CENTER_BOTTOM, "most current", text);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn shading_stays_in_range_even_for_pinched_patches() {
-        let flat = [
-            [0.0, 0.0, 0.0],
-            [1.0, 0.0, 0.0],
-            [1.0, 1.0, 0.0],
-            [0.0, 1.0, 0.0],
-        ];
-        assert!((0.55..=1.0).contains(&shade(flat)));
-        assert_eq!(shade([[0.0; 3]; 4]), 1.0);
     }
 }

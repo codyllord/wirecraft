@@ -18,3 +18,4 @@ model = { package = "wirecraft-model", path = "../model" }
 nec = { package = "wirecraft-nec", path = "../nec" }
 opt = { package = "wirecraft-opt", path = "../opt" }
 rf = { package = "wirecraft-rf", path = "../rf" }
+view = { package = "wirecraft-view", path = "../view" }

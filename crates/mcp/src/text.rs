@@ -15,6 +15,8 @@ assumed, and ask about any marked as a site choice before treating a design as t
 4. Before building a design, call describe_template and ask the user, in one grouped round, \
 for whatever it lists under ask_user that the request did not answer. Offer the defaults.
 5. Read wirecraft://limits before advising on anything it covers.
+6. render_design pictures are for showing the user and checking the geometry looks as \
+intended. Take numbers from the tool results, never by measuring a picture.
 
 Workflow and wording: the design_antenna prompt.";
 
@@ -60,7 +62,8 @@ frequency. Read wirecraft://limits.
 dimension the request did not settle. Offer the default for each so they can just say \
 'defaults are fine'. Do not run anything else before they answer.
 4. build_design with what they gave. Check the summary: horizontal_span_m, heights and \
-assumptions. If the geometry cannot fit their site, say so and why, with the numbers.
+assumptions. If the geometry cannot fit their site, say so and why, with the numbers. \
+render_design (view side for a sloping wire, oblique otherwise) so the user can see it.
 5. analyze at the frequencies that matter (at most 8 per call).
 6. Report:
    - the design (wire lengths and positions from the summary),
@@ -70,8 +73,8 @@ power budget,
 down and why,
    - the assumptions, and anything from wirecraft://limits that matters here.
    Every number must come from a tool result. Do not add estimates of your own.
-7. Offer to export_design so they can open it in the wirecraft app, and to compare \
-variants (another feed end, height or counterpoise) with further analyze calls.
+7. Offer a render_design with the pattern overlay, export_design so they can open it in \
+the wirecraft app, and to compare variants (another feed end, height or counterpoise) with further analyze calls.
 "
     )
 }

@@ -3,6 +3,7 @@
 //! Logs go to stderr; stdout carries the protocol.
 
 mod design;
+mod render;
 mod server;
 mod text;
 

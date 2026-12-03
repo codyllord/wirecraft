@@ -104,6 +104,7 @@ fn lists_tools_prompt_and_limits() {
         "analyze",
         "pattern",
         "export_design",
+        "render_design",
     ] {
         assert!(names.contains(&want), "{want} missing from {names:?}");
     }
@@ -194,5 +195,65 @@ fn mistakes_come_back_as_tool_errors() {
         .unwrap_err();
     assert!(e.contains("exists"), "{e}");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "keep me");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn renders_come_back_as_png_and_save_without_overwriting() {
+    let mut s = Session::start();
+    let built = s
+        .tool("build_design", json!({"kind": "efhw", "freq_mhz": 7.1}))
+        .unwrap();
+    let id = built["design_id"].clone();
+    let r = s.call(
+        "tools/call",
+        json!({"name": "render_design", "arguments": {
+            "design_id": id, "view": "side", "overlay": "pattern", "freq_mhz": 7.1,
+            "include_svg": true
+        }}),
+    );
+    assert_ne!(r["isError"], true, "{r}");
+    let image = &r["content"][0];
+    assert_eq!(image["type"], "image");
+    assert_eq!(image["mimeType"], "image/png");
+    // base64 of the PNG signature
+    assert!(image["data"].as_str().unwrap().starts_with("iVBORw0KGgo"));
+    let caption = r["content"][1]["text"].as_str().unwrap();
+    assert!(
+        caption.contains("Side view") && caption.contains("converged"),
+        "{caption}"
+    );
+    assert!(r["content"][2]["text"]
+        .as_str()
+        .unwrap()
+        .starts_with("<svg"));
+
+    let e = s
+        .tool(
+            "render_design",
+            json!({"design_id": id, "overlay": "current"}),
+        )
+        .unwrap_err();
+    assert!(e.contains("freq_mhz"), "{e}");
+    let dir = std::env::temp_dir().join(format!("wirecraft-render-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("efhw.svg");
+    let r = s.call(
+        "tools/call",
+        json!({"name": "render_design", "arguments": {"design_id": id, "save_to": path}}),
+    );
+    assert_ne!(r["isError"], true, "{r}");
+    assert!(std::fs::read_to_string(&path).unwrap().starts_with("<svg"));
+    let again = s
+        .tool("render_design", json!({"design_id": id, "save_to": path}))
+        .unwrap_err();
+    assert!(again.contains("exists"), "{again}");
+    let e = s
+        .tool(
+            "render_design",
+            json!({"design_id": id, "save_to": "relative.png"}),
+        )
+        .unwrap_err();
+    assert!(e.contains("absolute"), "{e}");
     std::fs::remove_dir_all(&dir).unwrap();
 }

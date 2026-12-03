@@ -1,0 +1,14 @@
+[package]
+name = "wirecraft-view"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "view"
+
+[dependencies]
+model = { package = "wirecraft-model", path = "../model" }
+nec = { package = "wirecraft-nec", path = "../nec" }
