@@ -257,3 +257,30 @@ fn renders_come_back_as_png_and_save_without_overwriting() {
     assert!(e.contains("absolute"), "{e}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_design_survives_as_text() {
+    let mut s = Session::start();
+    let built = s
+        .tool("build_design", json!({"kind": "dipole", "freq_mhz": 7.15}))
+        .unwrap();
+    let text = s
+        .tool(
+            "export_design",
+            json!({"design_id": built["design_id"], "format": "toml"}),
+        )
+        .unwrap()["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // a fresh server knows nothing of d1, but takes the text
+    let mut fresh = Session::start();
+    let loaded = fresh.tool("load_design", json!({"text": text})).unwrap();
+    assert_eq!(loaded["wires"], built["wires"]);
+    let e = fresh
+        .tool("load_design", json!({"path": "/no/such/40m-dipole.toml"}))
+        .unwrap_err();
+    assert!(e.contains("on the server's machine"), "{e}");
+    let e = fresh.tool("load_design", json!({})).unwrap_err();
+    assert!(e.contains("exactly one"), "{e}");
+}

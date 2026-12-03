@@ -48,8 +48,13 @@ pub struct DescribeTemplate {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct LoadDesign {
-    /// Absolute path of a wirecraft project (.toml) or NEC deck (.nec).
-    pub path: String,
+    /// The file's contents, e.g. from export_design or the user's own file. Use this
+    /// rather than `path` for anything not on the server's machine.
+    pub text: Option<String>,
+    /// Format of `text`; default toml.
+    pub format: Option<design::TextFormat>,
+    /// Absolute path of a .toml project or .nec deck ON THE SERVER'S MACHINE.
+    pub path: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -77,7 +82,8 @@ pub struct ExportArgs {
     pub format: Format,
     /// Needed for a .nec deck.
     pub freq_mhz: Option<f64>,
-    /// Absolute path to write. An existing file is never overwritten. Left out, the text
+    /// Absolute path ON THE SERVER'S MACHINE to write. An existing file is never
+    /// overwritten. Left out (best when the server is remote), the text
     /// comes back instead.
     pub path: Option<String>,
 }
@@ -103,7 +109,8 @@ pub struct RenderArgs {
     /// Pixels, 300..2000; default 900 x 600.
     pub width: Option<u32>,
     pub height: Option<u32>,
-    /// Absolute path ending .png or .svg to also save the picture to. Never overwrites.
+    /// Absolute path ON THE SERVER'S MACHINE, ending .png or .svg, to also save the
+    /// picture to. Never overwrites. The PNG is returned either way.
     pub save_to: Option<String>,
     /// Also return the SVG text, e.g. to put in an artifact. Default false.
     pub include_svg: Option<bool>,
@@ -201,14 +208,24 @@ impl Wirecraft {
     }
 
     #[tool(
-        description = "Load a wirecraft project (.toml) or NEC deck (.nec) from disk as \
-        a design. Instant."
+        description = "Load a design from a wirecraft project (.toml) or NEC deck (.nec), \
+        given as text, or as a path on the server's machine. Designs live only as long as \
+        the server process: to keep one across restarts, keep export_design's text and load \
+        it back here. Instant."
     )]
     async fn load_design(
         &self,
         Parameters(p): Parameters<LoadDesign>,
     ) -> Result<Json<design::DesignSummary>, String> {
-        let d = design::load_design(Path::new(&p.path))?;
+        let d = match (p.text, p.path) {
+            (Some(text), None) => design::design_from_text(
+                &text,
+                p.format.unwrap_or(design::TextFormat::Toml),
+                "text",
+            )?,
+            (None, Some(path)) => design::load_design(Path::new(&path))?,
+            _ => return Err("give exactly one of text or path".into()),
+        };
         let id = self.keep(d.clone())?;
         Ok(Json(design::summary(&id, &d)))
     }
@@ -348,9 +365,8 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .write(true)
         .create_new(true)
         .open(path)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-    f.write_all(bytes)
-        .map_err(|e| format!("{}: {e}", path.display()))
+        .map_err(|e| design::path_error(path, e))?;
+    f.write_all(bytes).map_err(|e| design::path_error(path, e))
 }
 
 #[prompt_router]

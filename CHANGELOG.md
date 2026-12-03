@@ -6,6 +6,9 @@
   engine results, with convergence flags and assumptions on every result
 - `render_design`: pictures of a design drawn like the app's 3D view (oblique, side, end or top;
   pattern or current overlay), as PNG or SVG
+- `load_design` takes the project text itself, so a design survives a server restart and
+  works when the server runs on another machine; path errors name the server's host
+- `render_design` side and end views follow the antenna's longest horizontal wire
 - Salt water added to the ground presets
 
 ## 0.1.0 (2026-12-01)

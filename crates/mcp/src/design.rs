@@ -446,28 +446,73 @@ pub fn build_design(b: &BuildDesign) -> Result<Design, String> {
     })
 }
 
-/// A project file (.toml) or NEC deck (.nec) from disk.
-pub fn load_design(path: &Path) -> Result<Design, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let is_deck = path
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("nec"));
+/// The machine this server runs on, for messages about its file paths.
+pub fn host() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .ok()
+        .or_else(|| std::env::var("HOSTNAME").ok())
+        .map(|h| h.trim().to_string())
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| "the machine wirecraft-mcp runs on".into())
+}
+
+/// A path on this server's machine: say whose disk it was looked for on, since the agent's
+/// own files may be on another computer.
+pub fn path_error(path: &Path, e: impl std::fmt::Display) -> String {
+    format!(
+        "{} on {}: {e}. Paths are on the server's machine; to bring in a file from \
+         elsewhere, pass its contents as `text`",
+        path.display(),
+        host()
+    )
+}
+
+#[derive(Deserialize, JsonSchema, Clone, Copy, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum TextFormat {
+    /// wirecraft project file, as export_design writes it.
+    Toml,
+    /// NEC-2 deck.
+    Nec,
+}
+
+/// A design from a project file's or NEC deck's text.
+pub fn design_from_text(text: &str, format: TextFormat, from: &str) -> Result<Design, String> {
     let mut assumptions = Vec::new();
-    let antenna = if is_deck {
-        let got = nec::import(&String::from_utf8_lossy(&bytes)).map_err(|e| e.to_string())?;
-        assumptions.extend(got.warnings.iter().map(|w| format!("import: {w}")));
-        got.antenna
-    } else {
-        let text = String::from_utf8(bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-        Antenna::from_toml(&text).map_err(|e| format!("{}: {e}", path.display()))?
+    let antenna = match format {
+        TextFormat::Nec => {
+            let got = nec::import(text).map_err(|e| format!("{from}: {e}"))?;
+            assumptions.extend(got.warnings.iter().map(|w| format!("import: {w}")));
+            got.antenna
+        }
+        TextFormat::Toml => Antenna::from_toml(text).map_err(|e| format!("{from}: {e}"))?,
     };
+    if antenna.wires.is_empty() {
+        return Err(format!("{from}: no wires"));
+    }
     rf::check_station(&antenna)?;
-    assumptions.push(format!("loaded from {}", path.display()));
+    assumptions.push(format!("loaded from {from}"));
     Ok(Design {
         antenna,
         assumptions,
         sized_for_mhz: None,
     })
+}
+
+/// A project file (.toml) or NEC deck (.nec) on this server's disk.
+pub fn load_design(path: &Path) -> Result<Design, String> {
+    let bytes = std::fs::read(path).map_err(|e| path_error(path, e))?;
+    let is_deck = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("nec"));
+    let from = format!("{} on {}", path.display(), host());
+    if is_deck {
+        // decks from old tools may carry Latin-1 comments
+        design_from_text(&String::from_utf8_lossy(&bytes), TextFormat::Nec, &from)
+    } else {
+        let text = String::from_utf8(bytes).map_err(|e| path_error(path, e))?;
+        design_from_text(&text, TextFormat::Toml, &from)
+    }
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -924,9 +969,10 @@ pub enum ViewName {
     /// The app's starting 3D angle: a little round from the side and a little above.
     #[default]
     Oblique,
-    /// From the side, level: x (azimuth 0) to the right, height up. Shows slope and heights.
+    /// Level, square to the longest horizontal wire, so it runs across the picture. Shows
+    /// slope, sag-free shape and heights.
     Side,
-    /// Along the x axis, level: y (azimuth 90) to the right, height up.
+    /// Level, looking along the longest horizontal wire.
     End,
     /// From straight above: x to the right, y up. Shows the layout on the ground.
     Top,
@@ -950,16 +996,44 @@ pub struct Rendered {
     pub caption: String,
 }
 
-fn angle_of(view: ViewName, turn_deg: Option<f64>, tilt_deg: Option<f64>) -> view::Angle {
+/// Turn that puts the antenna's longest horizontal wire across the picture, left to right.
+/// A vertical with no horizontal wire keeps x across.
+fn side_on_yaw(a: &Antenna) -> f64 {
+    let run = |w: &model::Wire| (w.end[0] - w.start[0]).hypot(w.end[1] - w.start[1]);
+    a.wires
+        .iter()
+        .filter(|w| run(w) > 1e-6)
+        .max_by(|p, q| run(p).total_cmp(&run(q)))
+        .map_or(0.0, |w| {
+            let (dx, dy) = (w.end[0] - w.start[0], w.end[1] - w.start[1]);
+            // right = x cos(yaw) - y sin(yaw) lies along (dx, dy); either sense will do,
+            // so keep the turn within +/-90 degrees
+            let yaw = (-dy).atan2(dx);
+            if yaw > std::f64::consts::FRAC_PI_2 {
+                yaw - std::f64::consts::PI
+            } else if yaw <= -std::f64::consts::FRAC_PI_2 - 1e-9 {
+                yaw + std::f64::consts::PI
+            } else {
+                yaw
+            }
+        })
+}
+
+fn angle_of(
+    a: &Antenna,
+    view: ViewName,
+    turn_deg: Option<f64>,
+    tilt_deg: Option<f64>,
+) -> view::Angle {
     use std::f64::consts::FRAC_PI_2;
     let preset = match view {
         ViewName::Oblique => view::Angle::default(),
         ViewName::Side => view::Angle {
-            yaw: 0.0,
+            yaw: side_on_yaw(a),
             pitch: 0.0,
         },
         ViewName::End => view::Angle {
-            yaw: -FRAC_PI_2,
+            yaw: side_on_yaw(a) - FRAC_PI_2,
             pitch: 0.0,
         },
         ViewName::Top => view::Angle {
@@ -994,7 +1068,7 @@ pub fn render(engine: &Path, id: &str, d: &Design, q: &RenderRequest) -> Result<
             render::MAX_SIDE_PX
         ));
     }
-    let angle = angle_of(q.view, q.turn_deg, q.tilt_deg);
+    let angle = angle_of(&d.antenna, q.view, q.turn_deg, q.tilt_deg);
     let solved = match q.overlay {
         OverlayName::None => None,
         _ => {
@@ -1215,6 +1289,55 @@ mod tests {
             panic!("ran with too many frequencies");
         };
         assert!(e.contains("at most"));
+    }
+
+    #[test]
+    fn side_view_shows_the_wire_across_and_end_view_along() {
+        for (kind, freq) in [("dipole", 7.15), ("efhw", 7.1), ("yagi", 14.1)] {
+            let d = build_design(&BuildDesign {
+                kind: kind.into(),
+                freq_mhz: freq,
+                ..efhw(&[])
+            })
+            .unwrap();
+            let w = &d.antenna.wires[0];
+            let across = |view| {
+                let angle = angle_of(&d.antenna, view, None, None);
+                (angle.project(w.end).0 - angle.project(w.start).0).abs()
+            };
+            let run = (w.end[0] - w.start[0]).hypot(w.end[1] - w.start[1]);
+            assert!((across(ViewName::Side) - run).abs() < 1e-6, "{kind} side");
+            assert!(across(ViewName::End) < 1e-6, "{kind} end");
+        }
+        // a vertical's radials are its longest horizontal wires; it still draws
+        let v = build_design(&BuildDesign {
+            kind: "vertical".into(),
+            freq_mhz: 14.1,
+            ..efhw(&[])
+        })
+        .unwrap();
+        let yaw = angle_of(&v.antenna, ViewName::Side, None, None).yaw;
+        assert!(yaw.abs() <= std::f64::consts::FRAC_PI_2 + 1e-9);
+    }
+
+    #[test]
+    fn designs_come_back_from_their_exported_text() {
+        let d = build_design(&efhw(&[("feed_height_m", 20.0)])).unwrap();
+        let text = export(&d, Format::Toml, None).unwrap();
+        let back = design_from_text(&text, TextFormat::Toml, "text").unwrap();
+        assert_eq!(back.antenna, d.antenna);
+        let deck = export(&d, Format::Nec, Some(7.1)).unwrap();
+        let from_deck = design_from_text(&deck, TextFormat::Nec, "text").unwrap();
+        assert_eq!(from_deck.antenna.wires.len(), 2);
+        assert!(design_from_text("name = 1", TextFormat::Toml, "text").is_err());
+    }
+
+    #[test]
+    fn missing_files_say_which_machine_was_searched() {
+        let e = load_design(Path::new("/nonexistent/40m-dipole.toml"))
+            .err()
+            .unwrap();
+        assert!(e.contains(&host()) && e.contains("as `text`"), "{e}");
     }
 
     #[test]
