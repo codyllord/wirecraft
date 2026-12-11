@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.1 (2026-12-10)
 
 - Coax of any impedance: a sheet cable is modelled as a line of its rated Z0 (53.5 ohm
   RG-58A/U, 75 ohm hardline), with SWR at the radio against 50 ohm. 0.2.0 refused coax more
