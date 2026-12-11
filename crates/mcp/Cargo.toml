@@ -16,12 +16,15 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 model = { package = "wirecraft-model", path = "../model" }
 nec = { package = "wirecraft-nec", path = "../nec" }
 rf = { package = "wirecraft-rf", path = "../rf" }
+opt = { package = "wirecraft-opt", path = "../opt" }
 view = { package = "wirecraft-view", path = "../view" }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
 tokio-util = "0.7"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-std", "net", "signal"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-std", "net", "signal", "time"] }
 resvg = "0.50"
 epaint_default_fonts = "0.37"
 base64 = "0.22"
+sha2 = "0.11"
+getrandom = "0.4"

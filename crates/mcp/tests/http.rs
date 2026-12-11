@@ -16,7 +16,7 @@ struct Server {
 impl Server {
     fn start() -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_wirecraft-mcp"))
-            .args(["--http", "127.0.0.1:0"])
+            .args(["--http", "127.0.0.1:0", "--no-ledger"])
             .env("WIRECRAFT_MCP_TOKEN", TOKEN)
             .stderr(Stdio::piped())
             .spawn()

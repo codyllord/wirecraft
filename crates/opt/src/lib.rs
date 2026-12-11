@@ -10,7 +10,8 @@ pub use search::minimise;
 
 /// Dimensions may move this far either side of where they started.
 const REACH: f64 = 0.25;
-const MAX_TRIALS: usize = 400;
+/// Engine runs one search may use, at most.
+pub const MAX_TRIALS: usize = 400;
 /// Whatever the goals, SWR may not rise past this (or past where it started, if worse):
 /// unguarded, a search happily buys front-to-back with an antenna nothing can feed.
 const SWR_LIMIT: f64 = 3.0;

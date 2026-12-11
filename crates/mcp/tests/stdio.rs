@@ -13,7 +13,12 @@ struct Session {
 
 impl Session {
     fn start() -> Self {
+        Self::start_with(&["--no-ledger"])
+    }
+
+    fn start_with(args: &[&str]) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_wirecraft-mcp"))
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -326,4 +331,124 @@ fn a_design_survives_as_text() {
     assert!(e.contains("on the server's machine"), "{e}");
     let e = fresh.tool("load_design", json!({})).unwrap_err();
     assert!(e.contains("exactly one"), "{e}");
+}
+
+#[test]
+fn jobs_need_their_token_and_results_can_be_proved() {
+    let dir = std::env::temp_dir().join(format!("wirecraft-proof-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ledger = dir.join("receipts.jsonl");
+    let mut s = Session::start_with(&["--ledger", ledger.to_str().unwrap()]);
+    let built = s
+        .tool(
+            "build_design",
+            json!({"kind": "dipole", "freq_mhz": 14.1, "dimensions": {"length_m": 9.8}}),
+        )
+        .unwrap();
+    let id = built["design_id"].as_str().unwrap().to_string();
+    assert!(built["provenance"]["receipt"]
+        .as_str()
+        .unwrap()
+        .starts_with('r'));
+
+    // an optimise always needs the user's yes: no token, wrong token, then the right one
+    let plan = s
+        .tool(
+            "plan_job",
+            json!({"kind": "optimise", "design_id": id, "freq_mhz": 14.1, "goals": ["resonance"]}),
+        )
+        .unwrap();
+    let job = plan["job_id"].as_str().unwrap().to_string();
+    let token = plan["confirm"]
+        .as_str()
+        .expect("optimise needs a token")
+        .to_string();
+    let e = s.tool("run_job", json!({"job_id": job})).unwrap_err();
+    assert!(e.contains("confirm token"), "{e}");
+    let e = s
+        .tool("run_job", json!({"job_id": job, "confirm": "0".repeat(32)}))
+        .unwrap_err();
+    assert!(e.contains("refused"), "{e}");
+    let mut status = s
+        .tool(
+            "run_job",
+            json!({"job_id": job, "confirm": token, "wait_s": 50}),
+        )
+        .unwrap();
+    while status["phase"] == "running" {
+        status = s.tool("job_status", json!({"job_id": job})).unwrap();
+    }
+    assert_eq!(status["phase"], "done", "{status}");
+    let result = &status["result"];
+    assert!(
+        result["after"]["x_ohm"].as_f64().unwrap().abs() < 1.0,
+        "{result}"
+    );
+    let better = result["new_design_id"].as_str().unwrap().to_string();
+    // the token was spent
+    let e = s
+        .tool("run_job", json!({"job_id": job, "confirm": token}))
+        .unwrap_err();
+    assert!(e.contains("not waiting"), "{e}");
+
+    // a short sweep needs no token, and its receipt replays to the same bytes
+    let plan = s
+        .tool(
+            "plan_job",
+            json!({"kind": "sweep", "design_id": better, "start_mhz": 14.0, "stop_mhz": 14.2, "step_mhz": 0.1}),
+        )
+        .unwrap();
+    assert!(plan["confirm"].is_null(), "{plan}");
+    let done = s
+        .tool("run_job", json!({"job_id": plan["job_id"]}))
+        .unwrap();
+    assert_eq!(done["phase"], "done");
+    let analysed = s
+        .tool("analyze", json!({"design_id": better, "freqs_mhz": [14.1]}))
+        .unwrap();
+    let receipt = analysed["provenance"]["receipt"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let v = s
+        .tool("verify_receipt", json!({"receipt": receipt}))
+        .unwrap();
+    assert_eq!(v["reproduced"], true, "{v}");
+    // a job's replay costs the job again: only on the server's command line (below)
+    let sweep_receipt = done["result"]["provenance"]["receipt"].as_str().unwrap();
+    let e = s
+        .tool("verify_receipt", json!({"receipt": sweep_receipt}))
+        .unwrap_err();
+    assert!(e.contains("wirecraft-mcp verify"), "{e}");
+
+    // an answer quoting a tool number passes; one with an invented number does not
+    let gain = analysed["results"][0]["peak"]["value"]["gain_dbi"]
+        .as_f64()
+        .unwrap();
+    let honest = format!("Peak gain is {gain} dBi at 14.1 MHz on the 20 m band.");
+    let a = s.tool("audit_answer", json!({"text": honest})).unwrap();
+    assert_eq!(a["grounded"], true, "{a}");
+    let a = s
+        .tool(
+            "audit_answer",
+            json!({"text": format!("{honest} Expect 3.7 dB more.")}),
+        )
+        .unwrap();
+    assert_eq!(a["ungrounded"][0]["number"], "3.7", "{a}");
+    drop(s);
+
+    // the ledger outlives the server, and the command line replays all of it
+    let s = Session::start_with(&["--ledger", ledger.to_str().unwrap()]);
+    drop(s);
+    let out = Command::new(env!("CARGO_BIN_EXE_wirecraft-mcp"))
+        .args(["verify", ledger.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{text}");
+    assert!(
+        text.contains("optimise") && text.contains("sweep") && !text.contains("FAIL"),
+        "{text}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
 }

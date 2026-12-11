@@ -53,7 +53,7 @@ fn soil_id(s: &Soil) -> String {
 }
 
 /// A key for a template dimension: its label in snake case with its unit.
-fn key(label: &str, unit: &str) -> String {
+pub fn key(label: &str, unit: &str) -> String {
     let base = label.to_lowercase().replace(' ', "_");
     if unit.is_empty() {
         base
@@ -268,7 +268,7 @@ pub fn list_presets() -> Presets {
 
 // ---------------------------------------------------------------- designs
 
-#[derive(Deserialize, JsonSchema, Clone, Copy)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy)]
 #[serde(untagged)]
 pub enum GroundSpec {
     /// "free", "perfect", or a soil id from list_presets.
@@ -279,7 +279,7 @@ pub enum GroundSpec {
     },
 }
 
-#[derive(Deserialize, JsonSchema, Clone, Copy, PartialEq)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum GroundName {
     Free,
@@ -313,21 +313,21 @@ fn ground_of(spec: GroundSpec) -> Result<Ground, String> {
     })
 }
 
-#[derive(Deserialize, JsonSchema, Clone)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
 pub struct FeedlineSpec {
     /// A cable name from list_presets.
     pub cable: String,
     pub length_m: f64,
 }
 
-#[derive(Deserialize, JsonSchema, Clone, Copy)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
 pub enum WireSpec {
     Copper,
     Lossless,
 }
 
-#[derive(Deserialize, JsonSchema, Clone, Copy)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
 pub enum TunerSpec {
     L,
@@ -335,7 +335,7 @@ pub enum TunerSpec {
     T,
 }
 
-#[derive(Deserialize, JsonSchema, Clone)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone)]
 pub struct BuildDesign {
     /// Template kind from list_templates.
     pub kind: String,
@@ -357,16 +357,35 @@ pub struct BuildDesign {
     pub name: Option<String>,
 }
 
-/// A design kept by the server between calls.
-#[derive(Clone)]
+/// A design kept by the server between calls. Serialised whole into provenance receipts,
+/// so a result can be replayed from the receipt alone.
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Design {
     pub antenna: Antenna,
     pub assumptions: Vec<String>,
     /// For a template design, the frequency it was sized for.
     pub sized_for_mhz: Option<f64>,
+    /// The template it was built from, which the optimiser varies. None for loaded designs.
+    pub template: Option<Template>,
 }
 
-fn check_freq(freq_mhz: f64) -> Result<(), String> {
+impl Design {
+    /// The antenna for another set of template dimensions, keeping everything that is not
+    /// the wires (ground, wire loss, name, station) as this design has it.
+    pub fn rebuild(&self, t: &Template) -> Antenna {
+        let a = &self.antenna;
+        let mut built = t.build(a.ground, a.wire_conductivity_s_m);
+        built.name = a.name.clone();
+        built.feed.transformer_loss_db = a.feed.transformer_loss_db;
+        built.feedline = a.feedline.clone();
+        built.tuner = a.tuner;
+        built.measured = a.measured;
+        built.loads = a.loads.clone();
+        built
+    }
+}
+
+pub fn check_freq(freq_mhz: f64) -> Result<(), String> {
     if freq_mhz.is_finite() && (0.1..=3000.0).contains(&freq_mhz) {
         Ok(())
     } else {
@@ -443,6 +462,7 @@ pub fn build_design(b: &BuildDesign) -> Result<Design, String> {
         antenna: a,
         assumptions,
         sized_for_mhz: Some(b.freq_mhz),
+        template: Some(t),
     })
 }
 
@@ -467,7 +487,7 @@ pub fn path_error(path: &Path, e: impl std::fmt::Display) -> String {
     )
 }
 
-#[derive(Deserialize, JsonSchema, Clone, Copy, PartialEq)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum TextFormat {
     /// wirecraft project file, as export_design writes it.
@@ -496,11 +516,13 @@ pub fn design_from_text(text: &str, format: TextFormat, from: &str) -> Result<De
         antenna,
         assumptions,
         sized_for_mhz: None,
+        template: None,
     })
 }
 
 /// A project file (.toml) or NEC deck (.nec) on this server's disk.
-pub fn load_design(path: &Path) -> Result<Design, String> {
+/// A design file's text, its format, and a label saying where it came from.
+pub fn read_design_file(path: &Path) -> Result<(String, TextFormat, String), String> {
     let bytes = std::fs::read(path).map_err(|e| path_error(path, e))?;
     let is_deck = path
         .extension()
@@ -508,10 +530,14 @@ pub fn load_design(path: &Path) -> Result<Design, String> {
     let from = format!("{} on {}", path.display(), host());
     if is_deck {
         // decks from old tools may carry Latin-1 comments
-        design_from_text(&String::from_utf8_lossy(&bytes), TextFormat::Nec, &from)
+        Ok((
+            String::from_utf8_lossy(&bytes).into_owned(),
+            TextFormat::Nec,
+            from,
+        ))
     } else {
         let text = String::from_utf8(bytes).map_err(|e| path_error(path, e))?;
-        design_from_text(&text, TextFormat::Toml, &from)
+        Ok((text, TextFormat::Toml, from))
     }
 }
 
@@ -699,12 +725,17 @@ fn pct(v: f64) -> f64 {
 }
 
 /// A plain non-negative integer: clients warn on schemars' "uint32" format.
-fn count_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+pub fn count_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({"type": "integer", "minimum": 0})
 }
 
+/// `count_schema`, or null.
+pub fn maybe_count_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({"type": ["integer", "null"], "minimum": 0})
+}
+
 /// Results carry no more digits than they are worth.
-fn round(v: f64, places: i32) -> f64 {
+pub fn round(v: f64, places: i32) -> f64 {
     let k = 10f64.powi(places);
     (v * k).round() / k
 }
@@ -722,7 +753,7 @@ fn check_freqs(freqs: &[f64]) -> Result<(), String> {
 }
 
 /// Geometry errors stop the analysis; warnings come back with the results.
-fn geometry(a: &Antenna, freq_mhz: f64) -> Result<(Mesh, Vec<String>), String> {
+pub fn geometry(a: &Antenna, freq_mhz: f64) -> Result<(Mesh, Vec<String>), String> {
     let mesh = Mesh::new(a, freq_mhz);
     let issues = model::check(a, &mesh, freq_mhz);
     let errors: Vec<String> = issues
@@ -791,7 +822,7 @@ fn budget_of(a: &Antenna, c: &Convergence, power_w: f64) -> Result<BudgetOut, St
     })
 }
 
-fn engine_name(engine: &Path) -> String {
+pub fn engine_name(engine: &Path) -> String {
     format!(
         "NEC-2 method of moments ({}), solved on two meshes; losses beyond the antenna from \
          wirecraft's rf models",
@@ -889,7 +920,7 @@ pub fn analyze(
     })
 }
 
-#[derive(Deserialize, JsonSchema, Clone, Copy, PartialEq)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum Cut {
     /// Gain against elevation, through one azimuth and its opposite.
@@ -1120,7 +1151,7 @@ pub fn render(engine: &Path, id: &str, d: &Design, q: &RenderRequest) -> Result<
     Ok(Rendered { png, svg, caption })
 }
 
-#[derive(Deserialize, JsonSchema, Clone, Copy)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
 pub enum Format {
     /// wirecraft project file, opens in the app.
@@ -1334,7 +1365,7 @@ mod tests {
 
     #[test]
     fn missing_files_say_which_machine_was_searched() {
-        let e = load_design(Path::new("/nonexistent/40m-dipole.toml"))
+        let e = read_design_file(Path::new("/nonexistent/40m-dipole.toml"))
             .err()
             .unwrap();
         assert!(e.contains(&host()) && e.contains("as `text`"), "{e}");
