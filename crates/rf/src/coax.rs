@@ -8,6 +8,8 @@ const FEET_PER_METRE: f64 = 3.280_839_9;
 #[derive(Clone, Debug)]
 pub struct Cable {
     pub name: Cow<'static, str>,
+    /// Characteristic impedance: 50 ohm for the built-ins, as rated for sheet coax.
+    pub z0_ohm: f64,
     pub velocity_factor: f64,
     /// (MHz, dB per 100 ft), in frequency order.
     table: Cow<'static, [(f64, f64)]>,
@@ -17,6 +19,7 @@ pub const CABLES: [Cable; 5] = [
     // Belden 8259: catalog.belden.com/techdata/EN/8259_techdata.pdf
     Cable {
         name: Cow::Borrowed("RG-58"),
+        z0_ohm: 50.0,
         velocity_factor: 0.66,
         table: Cow::Borrowed(&[
             (1.0, 0.4),
@@ -33,6 +36,7 @@ pub const CABLES: [Cable; 5] = [
     // Belden 9258: catalog.belden.com/techdata/EN/9258_techdata.pdf
     Cable {
         name: Cow::Borrowed("RG-8X"),
+        z0_ohm: 50.0,
         velocity_factor: 0.82,
         table: Cow::Borrowed(&[
             (1.0, 0.3),
@@ -49,6 +53,7 @@ pub const CABLES: [Cable; 5] = [
     // Belden 8267: catalog.belden.com/techdata/EN/8267_techdata.pdf
     Cable {
         name: Cow::Borrowed("RG-213"),
+        z0_ohm: 50.0,
         velocity_factor: 0.66,
         table: Cow::Borrowed(&[
             (1.0, 0.17),
@@ -67,6 +72,7 @@ pub const CABLES: [Cable; 5] = [
     // Points below 30 MHz come from its formula, 0.242080 sqrt(F) + 0.000330 F.
     Cable {
         name: Cow::Borrowed("LMR-240"),
+        z0_ohm: 50.0,
         velocity_factor: 0.84,
         table: Cow::Borrowed(&[
             (1.0, 0.242),
@@ -86,6 +92,7 @@ pub const CABLES: [Cable; 5] = [
     // The sheet starts at 50 MHz; HF values are extrapolated from there.
     Cable {
         name: Cow::Borrowed("LMR-400"),
+        z0_ohm: 50.0,
         velocity_factor: 0.85,
         table: Cow::Borrowed(&[
             (50.0, 0.9),
@@ -108,6 +115,7 @@ impl From<&model::CoaxSpec> for Cable {
     fn from(c: &model::CoaxSpec) -> Self {
         Cable {
             name: Cow::Owned(c.name.clone()),
+            z0_ohm: c.z0_ohm,
             velocity_factor: c.velocity_factor,
             // per 100 m to per 100 ft
             table: c

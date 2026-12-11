@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Coax of any impedance: a sheet cable is modelled as a line of its rated Z0 (53.5 ohm
+  RG-58A/U, 75 ohm hardline), with SWR at the radio against 50 ohm. 0.2.0 refused coax more
+  than 5% off 50 ohm, which shut out common RG-58A/U types
+- Docs: `claude mcp add -s user`, so the server is available in every folder
+
 ## 0.2.0 (2026-12-10)
 
 AI agent support: an MCP server whose every number can be replayed and checked, and parts

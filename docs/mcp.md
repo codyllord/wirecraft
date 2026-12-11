@@ -329,8 +329,9 @@ in the quote (velocity factor may be printed as a percent). Physics: coax Z0 10.
 (unusual values warned), VF in (0, 1], loss positive and rising with frequency (an error),
 and each row against a sqrt(f) + f fit through the others (over 30% off: a warning);
 transformer ratio >= 1 (1:49 is read as 49), loss 0..10 dB (over 3 warned), power positive.
-The rf budget uses sheet coax through `rf::Cable::from(&CoaxSpec)`, refuses non-50-ohm sheet
-coax as a feedline, interpolates transformer loss linearly, holds it flat outside the sheet
+The rf budget uses sheet coax through `rf::Cable::from(&CoaxSpec)` as a line of its own Z0,
+so a 53.5 ohm RG-58A/U or a 75 ohm hardline transforms the load as the real cable does, with SWR
+still read against the radio's 50 ohm (0.2.0 refused coax more than 5% off 50 ohm), interpolates transformer loss linearly, holds it flat outside the sheet
 (with a note), and requires the transformer's ratio to equal the feed's.
 
 ## Open questions

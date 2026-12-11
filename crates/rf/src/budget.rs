@@ -74,6 +74,7 @@ pub struct Budget {
     pub far_field_w: f64,
     /// What the coax is terminated in.
     pub load: Complex64,
+    /// Against 50 ohm, as an analyser reads it, whatever the coax's own impedance.
     pub swr_at_antenna: f64,
     pub at_radio: Complex64,
     pub swr_at_radio: f64,
@@ -87,7 +88,7 @@ fn line_for(inputs: &Inputs) -> Option<Line> {
         let length_m = *length_m;
         let loss = cable.matched_loss_db(length_m, inputs.freq_mhz);
         Line::new(
-            COAX_OHM,
+            cable.z0_ohm,
             loss,
             length_m,
             cable.velocity_factor,
@@ -191,6 +192,42 @@ mod tests {
             grounded: true,
             tuner: None,
         }
+    }
+
+    #[test]
+    fn coax_is_a_line_of_its_own_impedance() {
+        let spec = |z0_ohm| model::CoaxSpec {
+            name: "sheet".into(),
+            z0_ohm,
+            velocity_factor: 0.66,
+            loss_db_per_100m: vec![[1.0, 0.5], [100.0, 5.0]],
+            source: model::Source {
+                title: "t".into(),
+                sheet_sha256: String::new(),
+                verified: true,
+                pages: vec![],
+            },
+        };
+        let mut i = inputs();
+        i.antenna = Complex64::new(75.0 * 49.0, 0.0);
+        i.transformer_loss_db = 0.0;
+        // 75 ohm load on 75 ohm line: matched on the line, so the radio sees 75 ohm
+        // (SWR 1.5 against its 50) and the line loses only its rating
+        i.coax = Some((Cable::from(&spec(75.0)), 30.0));
+        let b = budget(&i).unwrap();
+        assert!(
+            (b.at_radio - Complex64::new(75.0, 0.0)).norm() < 1e-6,
+            "{}",
+            b.at_radio
+        );
+        assert!((b.swr_at_radio - 1.5).abs() < 1e-6);
+        let rated = 1.0 - 10f64.powf(-b.coax_matched_loss_db / 10.0);
+        assert!((b.losses[1].watts / 100.0 - rated).abs() < 1e-9);
+        // the same load on 50 ohm line has standing waves: more loss, a transformed impedance
+        i.coax = Some((Cable::from(&spec(50.0)), 30.0));
+        let on_50 = budget(&i).unwrap();
+        assert!(on_50.losses[1].watts > b.losses[1].watts);
+        assert!((on_50.at_radio - Complex64::new(75.0, 0.0)).norm() > 1.0);
     }
 
     #[test]
