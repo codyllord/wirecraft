@@ -103,7 +103,58 @@ resource.
   server), `save_component`, `list_components`, `get_component`. Coax and transformers are
   supported; `build_design` uses them by name and project files carry copies.
 
+`wirecraft-mcp` is in the release archives beside `nec2++`. Spec sheets need `pdftotext`
+(`sudo apt install poppler-utils`, `brew install poppler`); everything else works without it.
 Design and plan: [docs/mcp.md](docs/mcp.md).
+
+### Running it as a server for other machines
+
+`--http` serves the same tools as streamable HTTP, for clients on other machines (Claude
+Code, or any MCP client that speaks HTTP) and so several people share one design store,
+ledger and parts library:
+
+```sh
+openssl rand -hex 32 > ~/.config/wirecraft-mcp.token && chmod 600 ~/.config/wirecraft-mcp.token
+./wirecraft-mcp --http 0.0.0.0:8770 --token-file ~/.config/wirecraft-mcp.token \
+    --allow-host myserver.lan
+curl http://myserver.lan:8770/healthz        # ok
+# on each client:
+claude mcp add --transport http wirecraft http://myserver.lan:8770/mcp \
+    --header "Authorization: Bearer $(cat wirecraft-mcp.token)"
+```
+
+Clients need the token; requests must name the server by a known host (`--allow-host` for
+each name clients use). Over HTTP the tools never touch the server's files unless `--files`
+is given, and `import_sheet` fetches only from public addresses. It is plain HTTP: keep it
+on your LAN or VPN, or put a TLS reverse proxy in front. claude.ai's web and mobile
+connectors need public HTTPS with OAuth, which this does not do.
+
+As a systemd service (ledger and library in `/var/lib/wirecraft-mcp`):
+
+```ini
+[Unit]
+Description=wirecraft MCP server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=wirecraft
+ExecStart=/opt/wirecraft/wirecraft-mcp --http 0.0.0.0:8770 \
+    --token-file /etc/wirecraft-mcp.token --allow-host myserver.lan \
+    --ledger /var/lib/wirecraft-mcp/receipts.jsonl --library /var/lib/wirecraft-mcp/library
+StateDirectory=wirecraft-mcp
+Restart=always
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target
+```
+
+The token file must be readable by the service user (`chown wirecraft /etc/wirecraft-mcp.token`,
+mode 600). Check a ledger with `wirecraft-mcp verify /var/lib/wirecraft-mcp/receipts.jsonl`.
 
 ## Layout
 

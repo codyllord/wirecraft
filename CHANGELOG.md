@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-10)
+
+AI agent support: an MCP server whose every number can be replayed and checked, and parts
+read off manufacturer spec sheets.
+
 
 - `wirecraft-mcp`: an MCP server on stdio so AI agents can build and analyse designs from
   engine results, with convergence flags and assumptions on every result
@@ -14,6 +18,19 @@
 - `wirecraft-mcp --http ADDR`: streamable HTTP beside stdio, behind a bearer token and a
   Host allowlist; no file access over HTTP unless `--files`; sessions share designs
 - Salt water added to the ground presets
+- Jobs: `plan_job` / `run_job` / `job_status` / `cancel_job` for SWR sweeps and the optimiser;
+  anything estimated over 5 s needs a single-use confirm token the user agreed to
+- Receipts: every numeric result is recorded (tool, inputs, design, build, engine hash) in a
+  ledger; `verify_receipt` and `wirecraft-mcp verify LEDGER` replay them and check the results
+  are byte-identical; `audit_answer` lists numbers in a draft answer that no tool produced
+- Spec sheets: `import_sheet` (by URL, PDF or text), `propose_component` (each number with its
+  page and a verbatim quote, checked by the server, plus physics checks), `save_component`,
+  `list_components`, `get_component`. Coax and transformers/ununs/baluns; parts from scans
+  or pasted text are marked UNVERIFIED wherever used
+- Project files carry the sheet parts a design uses (`[[components.coax]]`,
+  `[[components.transformer]]`, `feed.transformer`); the app lists sheet coax and uses a sheet
+  transformer's loss against frequency instead of the 1 dB guess
+- The release archives include `wirecraft-mcp`
 
 ## 0.1.0 (2026-12-01)
 
