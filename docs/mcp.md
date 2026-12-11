@@ -1,7 +1,7 @@
 # Driving wirecraft from an agent (MCP) — design
 
 Status: M1 and M1.5 (pictures) built 2026-12-02 (`crates/mcp`). M2 (jobs) and the proof layer
-built 2026-12-10. Component spec sheets built 2026-12-10. M3-M4 not started.
+built 2026-12-10. Component spec sheets built 2026-12-10. M3 started 2026-12-10: G4 takeoff angles done; G2 site, G3 multi-band next. M4 not started.
 
 Decided 2026-12-02: stdio transport now, streamable HTTP later; confirm threshold 5 s of
 estimated engine time; M1 before the end-fed fix.
@@ -125,7 +125,14 @@ These are wirecraft changes, independent of MCP, and the MCP is only as grounded
   template only knows wire length and end heights. Straight wire only; say so.
 - **G3 Multi-frequency goals.** `opt` optimises at one frequency. A multiband EFHW needs a
   weighted cost across 7.1/14.1/21.2/28.5.
-- **G4 Takeoff-angle goals.** `opt` judges gain at the peak elevation towards azimuth 0. DX
+- **G4 Takeoff-angle goals (done 2026-12-10).** `analyze` takes `elevations_deg` (multiples
+  of 5, read off the engine's samples, never interpolated) and `azimuth_deg`, and reports per
+  elevation the best gain over azimuth and the gain towards the azimuth, each with its own
+  two-mesh check (0.2 dB). Opt-in, so earlier receipts still replay byte for byte. The
+  optimiser has a `takeoff` goal: mean dBi across a band (`takeoff_deg: [10, 20]`) towards
+  the starting design's strongest azimuth, held fixed through the search; the plan warns when
+  no height is varied, and the result notes any dimension that stopped at its 25% limit.
+  Was: `opt` judges gain at the peak elevation towards azimuth 0. DX
   vs NVIS needs "gain at 10–20°" or "at 60–90°". Overlaps phase 7's takeoff angle vs distance.
   Seen in the first live run: comparing a sloping and a flat EFHW, the agent read gain at
   10/15/20° off elevation cuts through different azimuths (90° vs 85°) and had to caveat it.
@@ -190,7 +197,7 @@ These are wirecraft changes, independent of MCP, and the MCP is only as grounded
    cannot be optimised. Not done: `explore`, `compare`, multi-frequency goals (G3).
 2b. **Proof layer (done, 2026-12-10):** see "Proving answers" below.
 2c. **Component spec sheets (done, 2026-12-10):** see below.
-3. **M3 site + goals:** G2 `fit_to_site`, `explore`, G3, G4.
+3. **M3 site + goals:** G4 done; G2 `fit_to_site`, `explore`, G3 next.
 4. **M4 end-fed:** G1, validated against real measurements before `optimise` lifts its
    refusal.
 

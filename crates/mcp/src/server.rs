@@ -350,6 +350,9 @@ pub struct Analyze {
     pub freqs_mhz: Vec<f64>,
     /// Transmitter power for the budget; default 100 W.
     pub power_w: Option<f64>,
+    /// Gain at chosen elevations (takeoff angles), e.g. for DX vs NVIS questions.
+    #[serde(flatten)]
+    pub angles: design::Elevations,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -645,7 +648,9 @@ impl Wirecraft {
             p.power_w,
             d.clone(),
         );
-        let out = blocking(move || design::analyze(&engine, &id, &design, &freqs, power)).await?;
+        let angles = p.angles.clone();
+        let out = blocking(move || design::analyze(&engine, &id, &design, &freqs, power, &angles))
+            .await?;
         self.prove("analyze", &p, Some(&d), true, out)
     }
 

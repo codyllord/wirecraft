@@ -8,7 +8,9 @@ mod import;
 mod parse;
 mod run;
 
-pub use analyze::{average_gain_test, converge, solve, Convergence, MAX_IMPEDANCE_CHANGE};
+pub use analyze::{
+    average_gain_test, converge, solve, Convergence, MAX_GAIN_CHANGE_DB, MAX_IMPEDANCE_CHANGE,
+};
 pub use deck::{deck, Request, Sweep};
 pub use import::{import, Imported};
 pub use parse::{parse, FreqResult, Impedance, Losses, PatternPoint, PowerBudget, SegmentCurrent};

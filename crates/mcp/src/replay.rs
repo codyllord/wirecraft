@@ -81,6 +81,8 @@ pub fn rerun(engine: &Path, r: &Receipt) -> Result<Value, String> {
             design()?,
             &arg::<Vec<f64>>(&r.args, "freqs_mhz")?,
             arg(&r.args, "power_w")?,
+            &serde_json::from_value::<design::Elevations>(r.args.clone())
+                .map_err(|e| format!("receipt arguments: {e}"))?,
         )?),
         "pattern" => to_value(design::pattern(
             engine,
