@@ -59,7 +59,6 @@ fn transformer_loss(a: &Antenna, freq_mhz: f64) -> Result<(f64, Option<SheetLoss
     }
 }
 
-/// Coax is modelled as 50 ohm line throughout.
 const COAX_OHM: f64 = 50.0;
 
 fn check_components(a: &Antenna) -> Result<(), String> {
@@ -85,16 +84,6 @@ fn check_components(a: &Antenna) -> Result<(), String> {
                 "transformer {}: needs a positive ratio and a loss table, not negative, rising frequency",
                 t.name
             ));
-        }
-    }
-    if let Some(f) = &a.feedline {
-        if let Some(c) = a.components.coax(&f.cable) {
-            if (c.z0_ohm - COAX_OHM).abs() > 0.05 * COAX_OHM {
-                return Err(format!(
-                    "coax {} is {} ohm; the power budget models 50 ohm coax only",
-                    c.name, c.z0_ohm
-                ));
-            }
         }
     }
     if let Some(name) = &a.feed.transformer {
@@ -226,6 +215,13 @@ pub fn predict(
                  extrapolated as the square root of frequency"
             ));
         }
+    }
+    if let Some(c) = coax_sheet.filter(|c| (c.z0_ohm - COAX_OHM).abs() > 1e-9) {
+        notes.push(format!(
+            "{} is {} ohm coax: modelled as {} ohm line, so it transforms the antenna's \
+             impedance on the way down; SWR is against the radio's 50 ohm",
+            c.name, c.z0_ohm, c.z0_ohm
+        ));
     }
     if has_coax && (a.feed.z0_ohm - 50.0).abs() > 1e-9 {
         notes.push(format!(
@@ -406,8 +402,8 @@ mod tests {
     fn sheet_parts_must_fit_the_feed() {
         let e = check_station(&with_sheet_parts(64.0, 50.0)).unwrap_err();
         assert!(e.contains("64:1 but the feed says 49:1"), "{e}");
-        let e = check_station(&with_sheet_parts(49.0, 75.0)).unwrap_err();
-        assert!(e.contains("50 ohm coax only"), "{e}");
+        // coax of any impedance is a line of that impedance, not refused
+        check_station(&with_sheet_parts(49.0, 53.5)).unwrap();
         let mut a = with_sheet_parts(49.0, 50.0);
         a.feed.transformer = Some("missing".into());
         assert!(check_station(&a).is_err());
