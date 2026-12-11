@@ -4114,7 +4114,7 @@ dependencies = [
 
 [[package]]
 name = "wirecraft-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "wirecraft-model",
@@ -4124,7 +4124,7 @@ dependencies = [
 
 [[package]]
 name = "wirecraft-gui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "eframe",
  "egui",
@@ -4138,7 +4138,7 @@ dependencies = [
 
 [[package]]
 name = "wirecraft-mcp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -4162,7 +4162,7 @@ dependencies = [
 
 [[package]]
 name = "wirecraft-model"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "toml",
@@ -4170,14 +4170,14 @@ dependencies = [
 
 [[package]]
 name = "wirecraft-nec"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "wirecraft-model",
 ]
 
 [[package]]
 name = "wirecraft-opt"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "wirecraft-model",
  "wirecraft-nec",
@@ -4185,7 +4185,7 @@ dependencies = [
 
 [[package]]
 name = "wirecraft-rf"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "num-complex",
  "wirecraft-model",
@@ -4193,7 +4193,7 @@ dependencies = [
 
 [[package]]
 name = "wirecraft-view"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "wirecraft-model",
  "wirecraft-nec",
