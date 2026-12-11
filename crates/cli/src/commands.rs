@@ -263,6 +263,104 @@ pub fn sweep(out: &mut impl Write, engine: &Path, file: &Path, sweep: Sweep, csv
     Ok(())
 }
 
+pub fn vna(
+    out: &mut impl Write,
+    engine: &Path,
+    sweep_file: &Path,
+    project: Option<&Path>,
+    at: model::MeasuredAt,
+) -> Done {
+    use rf::vna::{self, REFERENCE_OHM};
+    let text = std::fs::read_to_string(sweep_file)
+        .map_err(|e| format!("{}: {e}", sweep_file.display()))?;
+    let m =
+        vna::Sweep::from_touchstone(&text).map_err(|e| format!("{}: {e}", sweep_file.display()))?;
+    let (lo, hi) = m.range_mhz();
+    let (f, s) = m.lowest_swr(REFERENCE_OHM);
+    let z = m.at(f).unwrap_or_default();
+    writeln!(
+        out,
+        "measured: {} points, {lo:.4}-{hi:.4} MHz; lowest SWR {s:.2} at {f:.4} MHz \
+         ({:.1} {:+.1}j ohm)",
+        m.points.len(),
+        z.re,
+        z.im
+    )?;
+    let Some(file) = project else {
+        return Ok(());
+    };
+    let a = load(file)?;
+    let points = vna::simulation_points(&m, vna::MAX_SIMULATED);
+    let (start_mhz, step_mhz, count) = points;
+    let sweep = Sweep {
+        start_mhz,
+        step_mhz,
+        count,
+    };
+    let mesh = Mesh::new(&a, sweep.stop_mhz());
+    for freq in [sweep.start_mhz, sweep.stop_mhz()] {
+        report_issues(&a, &mesh, freq)?;
+    }
+    let (coarse, fine) = nec::impedance_two_meshes(engine, &a, sweep)?;
+    let z = |r: &[nec::FreqResult]| -> Vec<rf::Complex64> {
+        r.iter()
+            .map(|r| rf::Complex64::new(r.feed.r_ohm, r.feed.x_ohm))
+            .collect()
+    };
+    let freqs = vna::frequencies(points);
+    let c = vna::compare(&a, &m, at, &freqs, &z(&coarse), &z(&fine))?;
+    let plane = match at {
+        model::MeasuredAt::Antenna => "at the antenna (50 ohm side of any transformer)",
+        model::MeasuredAt::Radio => "at the radio end of the coax",
+    };
+    writeln!(out, "compared {plane}, SWR against {REFERENCE_OHM} ohm")?;
+    writeln!(
+        out,
+        "{:>9} {:>17} {:>6} {:>17} {:>6} {:>5}",
+        "MHz", "measured ohm", "SWR", "simulated ohm", "SWR", "mesh"
+    )?;
+    for r in &c.rows {
+        writeln!(
+            out,
+            "{:9.4} {:8.1} {:+7.1}j {:6.2} {:8.1} {:+7.1}j {:6.2} {:>5}",
+            r.freq_mhz,
+            r.measured.re,
+            r.measured.im,
+            rf::swr(r.measured, REFERENCE_OHM),
+            r.simulated.re,
+            r.simulated.im,
+            rf::swr(r.simulated, REFERENCE_OHM),
+            if r.converged(nec::MAX_IMPEDANCE_CHANGE) {
+                "ok"
+            } else {
+                "MOVES"
+            }
+        )?;
+    }
+    writeln!(
+        out,
+        "lowest SWR: measured {:.2} at {:.4} MHz, simulated {:.2} at {:.4} MHz \
+         (coarser mesh {:.4} MHz); shift {:+.2}% (simulated points {:.4} MHz apart)",
+        c.measured_lowest.1,
+        c.measured_lowest.0,
+        c.simulated_lowest.1,
+        c.simulated_lowest.0,
+        c.coarse_lowest.0,
+        c.shift_pct(),
+        c.step_mhz
+    )?;
+    let share = c.converged_share(nec::MAX_IMPEDANCE_CHANGE);
+    if share < 1.0 {
+        writeln!(
+            out,
+            "note: at {:.0}% of these frequencies the simulated impedance moved more than 5% \
+             between meshes (MOVES): end-fed wires are the known case",
+            100.0 * (1.0 - share)
+        )?;
+    }
+    Ok(())
+}
+
 pub fn deck(out: &mut impl Write, file: &Path, freq_mhz: f64) -> Done {
     let a = load(file)?;
     let mesh = Mesh::new(&a, freq_mhz);

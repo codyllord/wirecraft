@@ -356,6 +356,15 @@ pub struct Analyze {
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
+pub struct CompareMeasurement {
+    pub design_id: String,
+    /// The analyser's sweep as Touchstone one-port text (.s1p, as NanoVNA-Saver writes).
+    pub touchstone: String,
+    /// Where the analyser was connected.
+    pub at: design::Plane,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
 pub struct PatternArgs {
     pub design_id: String,
     pub freq_mhz: f64,
@@ -652,6 +661,31 @@ impl Wirecraft {
         let out = blocking(move || design::analyze(&engine, &id, &design, &freqs, power, &angles))
             .await?;
         self.prove("analyze", &p, Some(&d), true, out)
+    }
+
+    #[tool(
+        description = "Compare an analyser sweep of the real antenna (NanoVNA etc., \
+        Touchstone .s1p text) with the design's simulation over the same range, at the \
+        point the analyser was connected (antenna, or radio end of the coax). Per frequency: \
+        measured and simulated impedance and SWR, and whether the simulation converged; the \
+        lowest-SWR frequency of each and the shift between them. Simulates up to 41 \
+        frequencies on two meshes, fewer on slow designs so it takes about 5 s at most \
+        (step_mhz says how far apart they are)."
+    )]
+    async fn compare_measurement(
+        &self,
+        Parameters(p): Parameters<CompareMeasurement>,
+    ) -> Result<Json<Proved<design::Comparison>>, String> {
+        if p.touchstone.len() > 4 << 20 {
+            return Err("the sweep text is over 4 MiB".into());
+        }
+        let d = self.get(&p.design_id)?;
+        let (engine, id, design) = (self.engine.clone(), p.design_id.clone(), d.clone());
+        let (text, at) = (p.touchstone.clone(), p.at);
+        let out =
+            blocking(move || design::compare_measurement(&engine, &id, &design, &text, at, None))
+                .await?;
+        self.prove("compare_measurement", &p, Some(&d), true, out)
     }
 
     #[tool(

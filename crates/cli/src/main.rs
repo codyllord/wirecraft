@@ -52,12 +52,31 @@ enum Command {
         #[arg(long)]
         csv: bool,
     },
+    /// Read an analyser sweep (.s1p, e.g. from NanoVNA-Saver) and, given a project, compare
+    /// it with the simulation of the same range
+    Vna {
+        /// Touchstone one-port file
+        sweep: PathBuf,
+        /// Project or .nec deck to compare with
+        file: Option<PathBuf>,
+        /// Where the analyser was connected
+        #[arg(long, value_enum, default_value_t = At::Antenna)]
+        at: At,
+    },
     /// Print the NEC deck for use in other tools
     Deck {
         file: PathBuf,
         #[arg(long, value_name = "MHZ")]
         freq: f64,
     },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum At {
+    /// The 50 ohm side of the transformer, or the antenna's feed if there is none
+    Antenna,
+    /// The radio end of the coax in the project
+    Radio,
 }
 
 fn watts(text: &str) -> Result<f64, String> {
@@ -87,6 +106,13 @@ fn main() -> ExitCode {
             commands::sweep(out, &engine, &file, sweep, csv)
         }
         Command::Deck { file, freq } => commands::deck(out, &file, freq),
+        Command::Vna { sweep, file, at } => {
+            let at = match at {
+                At::Antenna => model::MeasuredAt::Antenna,
+                At::Radio => model::MeasuredAt::Radio,
+            };
+            commands::vna(out, &engine, &sweep, file.as_deref(), at)
+        }
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,

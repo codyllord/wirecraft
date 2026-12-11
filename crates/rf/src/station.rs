@@ -265,10 +265,32 @@ pub fn predict(
 }
 
 /// What the radio end of the coax shows for a simulated antenna impedance (before any tuner).
+/// The simulated feed impedance as it would read where a measurement was taken: on the 50
+/// ohm side of any transformer at the antenna, or at the radio through the coax.
+pub fn simulated_at(
+    a: &Antenna,
+    freq_mhz: f64,
+    simulated: Complex64,
+    at: model::MeasuredAt,
+) -> Result<Complex64, String> {
+    match at {
+        model::MeasuredAt::Antenna => Ok(simulated / a.feed.impedance_ratio),
+        model::MeasuredAt::Radio => {
+            // an unknown cable is its own error, not "no coax"
+            coax_of(a)?.ok_or_else(|| {
+                "a reading at the radio needs the coax in the design: add the feedline \
+                 (cable and length), or say the reading was taken at the antenna"
+                    .to_string()
+            })?;
+            impedance_at_radio(a, freq_mhz, simulated).ok_or_else(|| "no coax".to_string())
+        }
+    }
+}
+
 pub fn impedance_at_radio(a: &Antenna, freq_mhz: f64, simulated: Complex64) -> Option<Complex64> {
     let (coax, length_m) = coax_of(a).ok()??;
     let line = Line::new(
-        50.0,
+        coax.z0_ohm,
         coax.matched_loss_db(length_m, freq_mhz),
         length_m,
         coax.velocity_factor,

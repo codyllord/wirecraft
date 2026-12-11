@@ -198,6 +198,11 @@ These are wirecraft changes, independent of MCP, and the MCP is only as grounded
 2b. **Proof layer (done, 2026-12-10):** see "Proving answers" below.
 2c. **Component spec sheets (done, 2026-12-10):** see below.
 3. **M3 site + goals:** G4 done; G2 `fit_to_site`, `explore`, G3 next.
+3b. **Phase 7 measurements (started 2026-12-10):** `compare_measurement` (Touchstone `.s1p`
+   text, `at` antenna or radio) simulates up to 41 points across the sweep's range on both
+   meshes, carries them to the analyser's plane (through the transformer ratio, and the
+   design's coax for `radio`) and returns rows, both lowest-SWR frequencies and the shift.
+   Same in `wirecraft vna` and the app's SWR plot. This is the instrument for G1.
 4. **M4 end-fed:** G1, validated against real measurements before `optimise` lifts its
    refusal.
 

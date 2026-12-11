@@ -18,6 +18,7 @@ pub fn replayable(tool: &str) -> bool {
             | "build_design"
             | "load_design"
             | "analyze"
+            | "compare_measurement"
             | "pattern"
             | "sweep"
             | "optimise"
@@ -83,6 +84,18 @@ pub fn rerun(engine: &Path, r: &Receipt) -> Result<Value, String> {
             arg(&r.args, "power_w")?,
             &serde_json::from_value::<design::Elevations>(r.args.clone())
                 .map_err(|e| format!("receipt arguments: {e}"))?,
+        )?),
+        "compare_measurement" => to_value(design::compare_measurement(
+            engine,
+            &id(),
+            design()?,
+            &arg::<String>(&r.args, "touchstone")?,
+            arg(&r.args, "at")?,
+            // as many points as the recorded run simulated
+            r.result
+                .get("rows")
+                .and_then(serde_json::Value::as_array)
+                .map(|rows| rows.len() as u32),
         )?),
         "pattern" => to_value(design::pattern(
             engine,

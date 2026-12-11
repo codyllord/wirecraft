@@ -223,6 +223,9 @@ pub fn plots(app: &mut App, ui: &mut Ui) {
         ui.selectable_value(&mut app.show_smith, false, "SWR");
         ui.selectable_value(&mut app.show_smith, true, "Smith chart");
     });
+    if !app.show_smith {
+        app.analyser.controls(ui);
+    }
     match &analysis.sweep {
         Ok(sweep) => {
             if !analysis.convergence.impedance_ok() {
@@ -234,7 +237,14 @@ pub fn plots(app: &mut App, ui: &mut Ui) {
             if app.show_smith {
                 smith::show(ui, sweep, &described, outcome.job.freq_mhz);
             } else {
-                sweep_view::show(ui, sweep, &described, &outcome.job, app.kept.as_ref());
+                sweep_view::show(
+                    ui,
+                    sweep,
+                    &described,
+                    &outcome.job,
+                    app.kept.as_ref(),
+                    &app.analyser,
+                );
             }
         }
         Err(e) => {

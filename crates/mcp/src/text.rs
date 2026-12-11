@@ -117,6 +117,9 @@ down and why,
    - the assumptions, and anything from wirecraft://limits that matters here.
    Every number must come from a tool result. Do not add estimates of your own.
 7. Before sending the report, run it through audit_answer and fix anything ungrounded.
+   If the user has measured the real antenna with an analyser (a NanoVNA .s1p file), \
+compare_measurement shows where model and antenna differ; quote its shift and rows, and \
+say where the simulation did not converge.
 8. Offer a render_design with the pattern overlay, export_design so they can open it in \
 the wirecraft app, to compare variants (another feed end, height or counterpoise) with \
 further analyze calls, an SWR sweep, or an optimisation (plan_job; the user agrees to the \
