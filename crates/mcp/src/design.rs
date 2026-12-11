@@ -724,6 +724,11 @@ pub fn count_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({"type": "integer", "minimum": 0})
 }
 
+/// `count_schema`, or null.
+pub fn maybe_count_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({"type": ["integer", "null"], "minimum": 0})
+}
+
 /// Results carry no more digits than they are worth.
 pub fn round(v: f64, places: i32) -> f64 {
     let k = 10f64.powi(places);

@@ -79,6 +79,7 @@ pub struct Plan {
     pub summary: String,
     /// What changes between engine runs.
     pub varies: String,
+    #[schemars(schema_with = "design::count_schema")]
     pub engine_runs_max: u32,
     /// From a solve timed on this design just now, so it follows the mesh and the machine.
     pub est_seconds_max: f64,
@@ -306,6 +307,7 @@ pub struct SweepOut {
     /// Runs of reliable points with SWR at most 2 (where judged as for lowest_swr).
     /// An unreliable point ends a run.
     pub swr_under_2: Vec<Band>,
+    #[schemars(schema_with = "design::count_schema")]
     pub unreliable_points: u32,
     pub reference_ohm: f64,
     pub source: String,

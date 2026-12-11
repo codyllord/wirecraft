@@ -143,6 +143,7 @@ pub struct JobStatus {
     pub summary: String,
     pub est_seconds_max: f64,
     /// Optimise: engine runs so far.
+    #[schemars(schema_with = "design::maybe_count_schema")]
     pub trials_done: Option<u32>,
     pub elapsed_s: Option<f64>,
     /// The job's result, with its provenance receipt, once it has one.

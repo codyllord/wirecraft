@@ -332,6 +332,7 @@ pub struct Audit {
     pub matched: Vec<Found>,
     /// Numbers that are names, not quantities: list markers, band names, cable models.
     pub skipped: Vec<Found>,
+    #[schemars(schema_with = "crate::design::count_schema")]
     pub receipts_checked: usize,
     pub rule: &'static str,
 }
