@@ -249,12 +249,14 @@ impl Builder {
                 z0_ohm: 50.0,
                 impedance_ratio: 1.0,
                 transformer_loss_db: None,
+                transformer: None,
             },
             wires: self.wires.into_iter().map(|w| w.wire).collect(),
             loads,
             feedline: None,
             measured: None,
             tuner: None,
+            components: Default::default(),
         };
         Ok(Imported {
             antenna,

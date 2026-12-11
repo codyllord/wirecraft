@@ -314,6 +314,7 @@ impl Template {
             z0_ohm: 50.0,
             impedance_ratio,
             transformer_loss_db: None,
+            transformer: None,
         };
         Antenna {
             name: self.kind().label().into(),
@@ -325,6 +326,7 @@ impl Template {
             feedline: None,
             measured: None,
             tuner: None,
+            components: Default::default(),
         }
     }
 }

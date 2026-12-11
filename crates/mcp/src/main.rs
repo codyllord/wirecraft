@@ -2,6 +2,7 @@
 //! HTTP, so an agent can design and analyse antennas from engine results instead of doing
 //! the physics itself. Logs go to stderr; on stdio, stdout carries the protocol.
 
+mod components;
 mod design;
 mod http;
 mod jobs;
@@ -16,9 +17,9 @@ use rmcp::ServiceExt;
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-usage: wirecraft-mcp [--engine PATH] [--ledger PATH | --no-ledger]
-       wirecraft-mcp --http ADDR [--token-file PATH] [--allow-host NAME]... [--files] [ledger]
-       wirecraft-mcp verify LEDGER [RECEIPT]... [--engine PATH]
+usage: wirecraft-mcp [--engine PATH] [--ledger PATH | --no-ledger] [--library DIR | --no-library]
+       wirecraft-mcp --http ADDR [--token-file PATH] [--allow-host NAME]... [--files] [ledger/library]
+       wirecraft-mcp verify LEDGER [RECEIPT]... [--engine PATH] [--library DIR]
 
 Serves wirecraft over MCP on stdin/stdout. Register it with an MCP client, e.g.
   claude mcp add wirecraft -- /path/to/wirecraft-mcp
@@ -36,6 +37,10 @@ Every result with numbers in it gets a receipt, appended to the ledger (JSON lin
 --no-ledger keeps receipts in memory only. `verify` replays receipts from a ledger,
 all of them or those named, and reports which reproduce byte for byte.
 
+Coax and transformers imported from manufacturer sheets live in the component library:
+--library DIR, else $XDG_DATA_HOME/wirecraft/library (~/.local/share/...). Sheet text is
+pulled out with pdftotext (poppler-utils), or $WIRECRAFT_PDFTOTEXT.
+
 The NEC engine is found as for `wirecraft`: --engine, $WIRECRAFT_NEC_ENGINE, nec2++ beside
 this program, or the pinned necpp build.";
 
@@ -48,6 +53,7 @@ async fn main() -> ExitCode {
     }
     let mut engine = None;
     let (mut ledger_path, mut no_ledger) = (None, false);
+    let (mut library_dir, mut no_library) = (None, false);
     let (mut http, mut token_file, mut hosts, mut files) = (None, None, Vec::new(), false);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -58,6 +64,8 @@ async fn main() -> ExitCode {
             "--files" => files = true,
             "--ledger" => ledger_path = args.next().map(std::path::PathBuf::from),
             "--no-ledger" => no_ledger = true,
+            "--library" => library_dir = args.next().map(std::path::PathBuf::from),
+            "--no-library" => no_library = true,
             "--version" | "-V" => {
                 println!("wirecraft-mcp {}", env!("CARGO_PKG_VERSION"));
                 return ExitCode::SUCCESS;
@@ -87,8 +95,17 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let library = match (library_dir, no_library) {
+        (Some(_), true) => {
+            eprintln!("wirecraft-mcp: --library and --no-library together");
+            return ExitCode::from(2);
+        }
+        (_, true) => None,
+        (Some(dir), false) => Some(components::Library::new(dir)),
+        (None, false) => default_library().map(components::Library::new),
+    };
     if let Some(addr) = http {
-        let server = server::Wirecraft::new(engine, files, ledger);
+        let server = server::Wirecraft::new(engine, files, ledger, library);
         return match serve_http(server, &addr, token_file, hosts, files).await {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
@@ -101,7 +118,7 @@ async fn main() -> ExitCode {
         eprintln!("wirecraft-mcp: --token-file, --allow-host and --files go with --http");
         return ExitCode::from(2);
     }
-    let service = match server::Wirecraft::new(engine, true, ledger)
+    let service = match server::Wirecraft::new(engine, true, ledger, library)
         .serve(rmcp::transport::stdio())
         .await
     {
@@ -118,14 +135,28 @@ async fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn default_ledger() -> Option<std::path::PathBuf> {
-    let state = std::env::var_os("XDG_STATE_HOME")
+/// An XDG base directory, or its default under $HOME.
+fn default_dir(var: &str, under_home: &str) -> Option<std::path::PathBuf> {
+    std::env::var_os(var)
         .map(std::path::PathBuf::from)
         .filter(|p| p.is_absolute())
-        .or_else(|| {
-            std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".local/state"))
-        })?;
-    Some(state.join("wirecraft").join("receipts.jsonl"))
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(under_home)))
+}
+
+fn default_ledger() -> Option<std::path::PathBuf> {
+    Some(
+        default_dir("XDG_STATE_HOME", ".local/state")?
+            .join("wirecraft")
+            .join("receipts.jsonl"),
+    )
+}
+
+fn default_library() -> Option<std::path::PathBuf> {
+    Some(
+        default_dir("XDG_DATA_HOME", ".local/share")?
+            .join("wirecraft")
+            .join("library"),
+    )
 }
 
 fn open_ledger(
@@ -155,20 +186,28 @@ fn open_ledger(
 /// `wirecraft-mcp verify LEDGER [RECEIPT]... [--engine PATH]`
 fn verify(args: Vec<String>) -> ExitCode {
     let mut engine = None;
+    let mut library = None;
     let mut rest = Vec::new();
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         if a == "--engine" {
             engine = it.next().map(std::path::PathBuf::from);
+        } else if a == "--library" {
+            library = it.next().map(std::path::PathBuf::from);
         } else {
             rest.push(a);
         }
     }
     let Some((ledger, ids)) = rest.split_first() else {
-        eprintln!("usage: wirecraft-mcp verify LEDGER [RECEIPT]... [--engine PATH]");
+        eprintln!(
+            "usage: wirecraft-mcp verify LEDGER [RECEIPT]... [--engine PATH] [--library DIR]"
+        );
         return ExitCode::from(2);
     };
     let engine = engine.unwrap_or_else(nec::default_engine);
+    let library = library
+        .or_else(default_library)
+        .map(components::Library::new);
     let run = || -> Result<bool, String> {
         let engine_id = proof::EngineId::of(&engine)?;
         let receipts = proof::read_ledger(std::path::Path::new(ledger))?;
@@ -182,7 +221,7 @@ fn verify(args: Vec<String>) -> ExitCode {
         }
         let mut all = true;
         for r in &picked {
-            let v = replay::verify(&engine, Some(&engine_id), r);
+            let v = replay::verify(&engine, library.as_ref(), Some(&engine_id), r);
             let mark = if v.reproduced { "ok  " } else { "FAIL" };
             println!("{mark} {} {}", v.receipt, v.tool);
             if v.same_engine == Some(false) {

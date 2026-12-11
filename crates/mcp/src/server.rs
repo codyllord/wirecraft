@@ -1,5 +1,6 @@
 //! The MCP face of `design`: tools, the workflow prompt and the limits resource.
 
+use crate::components::{self, Component, Library, Proposal};
 use crate::design::{self, BuildDesign, Cut, Design, Format, OverlayName, ViewName};
 use crate::jobs::{self, JobSpec, Plan};
 use crate::proof::{self, Ledger, Proved};
@@ -40,6 +41,10 @@ pub struct Wirecraft {
     /// Receipts for every result with numbers in it (see `proof`).
     ledger: Arc<Mutex<Ledger>>,
     jobs: Arc<Mutex<Jobs>>,
+    /// Coax and transformers from manufacturer sheets; None if started with --no-library.
+    library: Option<Arc<Library>>,
+    drafts: Arc<Mutex<HashMap<String, Draft>>>,
+    next_draft: Arc<std::sync::atomic::AtomicU32>,
     tool_router: ToolRouter<Self>,
     prompt_router: PromptRouter<Self>,
 }
@@ -149,6 +154,96 @@ pub struct JobStatus {
     /// The job's result, with its provenance receipt, once it has one.
     pub result: Option<serde_json::Value>,
     pub error: Option<String>,
+}
+
+/// A checked component waiting for the user's yes.
+struct Draft {
+    component: Component,
+    token: String,
+    at: Instant,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct ImportSheet {
+    /// Maker and part, e.g. "Belden 9913F7 datasheet".
+    pub title: String,
+    /// The PDF, base64. The server pulls its text out page by page.
+    pub pdf_base64: Option<String>,
+    /// Or the sheet's text, when there is no PDF (a web page). Pages split by form feeds.
+    /// Quotes are then checked against this text, which is less of a check.
+    pub text: Option<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct SheetOut {
+    pub sheet_id: String,
+    pub title: String,
+    pub origin: components::Origin,
+    /// False for a scan: numbers cannot be checked and the part will be marked unverified.
+    pub text_layer: bool,
+    #[schemars(schema_with = "design::count_schema")]
+    pub page_count: usize,
+    /// The first pages' text, as quotes must match it.
+    pub pages: Vec<String>,
+    pub next: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct ReadSheet {
+    pub sheet_id: String,
+    /// From 1.
+    pub page: u32,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct PageOut {
+    pub sheet_id: String,
+    pub page: u32,
+    pub text: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct ProposeOut {
+    #[serde(flatten)]
+    pub review: components::Review,
+    /// Present only when nothing blocks saving.
+    pub draft_id: Option<String>,
+    pub confirm: Option<String>,
+    pub next: &'static str,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct SaveComponent {
+    pub draft_id: String,
+    /// From propose_component, given only after the user approved the values.
+    pub confirm: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct Saved {
+    /// What build_design takes.
+    pub name: String,
+    pub covers_mhz: [f64; 2],
+    pub verified: bool,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct ComponentList {
+    pub components: Vec<components::ComponentInfo>,
+    /// Built-in cables (from datasheets, without sheet records), usable by name.
+    pub builtin_cables: Vec<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct ComponentOut {
+    /// kind, name@version, values in SI-ish units (MHz, dB per 100 m, dB), and source.
+    pub component: serde_json::Value,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct ComponentName {
+    /// "name@n", or a bare name for the latest version.
+    pub name: String,
 }
 
 fn new_token() -> Result<String, String> {
@@ -348,16 +443,25 @@ async fn blocking<T: Send + 'static>(
 
 #[tool_router]
 impl Wirecraft {
-    pub fn new(engine: PathBuf, files: bool, ledger: Ledger) -> Self {
+    pub fn new(engine: PathBuf, files: bool, ledger: Ledger, library: Option<Library>) -> Self {
         Wirecraft {
             engine,
             designs: Arc::default(),
             files,
             ledger: Arc::new(Mutex::new(ledger)),
             jobs: Arc::default(),
+            library: library.map(Arc::new),
+            drafts: Arc::default(),
+            next_draft: Arc::default(),
             tool_router: Self::tool_router(),
             prompt_router: Self::prompt_router(),
         }
+    }
+
+    fn library(&self) -> Result<Arc<Library>, String> {
+        self.library.clone().ok_or_else(|| {
+            "this server has no component library (started with --no-library)".into()
+        })
     }
 
     fn keep(&self, design: Design) -> Result<String, String> {
@@ -468,9 +572,21 @@ impl Wirecraft {
         &self,
         Parameters(b): Parameters<BuildDesign>,
     ) -> Result<Json<Proved<design::DesignSummary>>, String> {
-        let d = design::build_design(&b)?;
+        let d = design::build_design_with(&b, self.library.as_deref())?;
         let id = self.keep(d.clone())?;
-        self.prove("build_design", &b, None, false, design::summary(&id, &d))
+        // the receipt names the exact library versions used, not "the latest"
+        let mut pinned = b.clone();
+        if let (Some(f), Some(used)) = (&mut pinned.feedline, &d.antenna.feedline) {
+            f.cable = used.cable.clone();
+        }
+        pinned.transformer = d.antenna.feed.transformer.clone();
+        self.prove(
+            "build_design",
+            &pinned,
+            None,
+            false,
+            design::summary(&id, &d),
+        )
     }
 
     #[tool(
@@ -740,6 +856,213 @@ impl Wirecraft {
     }
 
     #[tool(
+        description = "Bring in a manufacturer's spec sheet (coax, transformer/unun/balun) \
+        so its numbers can be used: the PDF as base64 (the server extracts the text) or, \
+        without a PDF, the sheet's text. Returns sheet_id and the page text that quotes must \
+        match. Next: read the values off it and propose_component. Instant."
+    )]
+    async fn import_sheet(
+        &self,
+        Parameters(p): Parameters<ImportSheet>,
+    ) -> Result<Json<SheetOut>, String> {
+        let lib = self.library()?;
+        let pdf = match &p.pdf_base64 {
+            Some(b) => {
+                use base64::Engine;
+                Some(
+                    base64::engine::general_purpose::STANDARD
+                        .decode(b.trim())
+                        .map_err(|e| format!("pdf_base64: {e}"))?,
+                )
+            }
+            None => None,
+        };
+        let sheet =
+            blocking(move || lib.import(&p.title, pdf.as_deref(), p.text.as_deref())).await?;
+        let shown = sheet.pages.len().min(components::PAGES_RETURNED);
+        let next = if !sheet.text_layer {
+            "This sheet has no text layer (a scan). Read the values off the PDF yourself; \
+             propose_component without quotes, and tell the user the part will be marked \
+             UNVERIFIED wherever it is used."
+                .to_string()
+        } else if shown < sheet.pages.len() {
+            format!(
+                "Pages {}..{} with read_sheet. Then propose_component.",
+                shown + 1,
+                sheet.pages.len()
+            )
+        } else {
+            "Find the values and propose_component, quoting each number's line verbatim.".into()
+        };
+        Ok(Json(SheetOut {
+            sheet_id: sheet.id().into(),
+            title: sheet.title.clone(),
+            origin: sheet.origin,
+            text_layer: sheet.text_layer,
+            page_count: sheet.pages.len(),
+            pages: sheet.pages[..shown].to_vec(),
+            next,
+        }))
+    }
+
+    #[tool(description = "One page of an imported sheet's text. Instant.")]
+    async fn read_sheet(
+        &self,
+        Parameters(p): Parameters<ReadSheet>,
+    ) -> Result<Json<PageOut>, String> {
+        let sheet = self.library()?.sheet(&p.sheet_id)?;
+        let text = (p.page as usize)
+            .checked_sub(1)
+            .and_then(|i| sheet.pages.get(i))
+            .ok_or_else(|| format!("no page {}: the sheet has {}", p.page, sheet.pages.len()))?;
+        Ok(Json(PageOut {
+            sheet_id: sheet.id().into(),
+            page: p.page,
+            text: text.clone(),
+        }))
+    }
+
+    #[tool(
+        description = "Propose a coax or transformer from an imported sheet. Every number \
+        comes with its page and a verbatim quote of the line holding it; give values in the \
+        sheet's own units and say which (loss_unit, freq_unit). The server checks each quote \
+        is on its page and holds the number, then the physics (impedance, velocity factor, \
+        loss rising with frequency, rows off the curve). Errors block it: fix them from the \
+        sheet, never by guessing. Without errors it returns a draft and a confirm token: show \
+        the user the values with their quotes and warnings, and save_component only after \
+        they approve."
+    )]
+    async fn propose_component(
+        &self,
+        Parameters(p): Parameters<Proposal>,
+    ) -> Result<Json<Proved<ProposeOut>>, String> {
+        let lib = self.library()?;
+        let sheet = lib.sheet(&p.sheet_id)?;
+        let (review, component) = components::review(&sheet, &p);
+        let (draft_id, confirm, next) = match component {
+            Some(component) => {
+                let token = new_token()?;
+                let mut drafts = self.drafts.lock().map_err(|_| "draft store poisoned")?;
+                drafts.retain(|_, d| d.at.elapsed() < PLAN_LIFETIME);
+                let id = format!("c{}", self.next_draft.fetch_add(1, Ordering::Relaxed) + 1);
+                drafts.insert(
+                    id.clone(),
+                    Draft {
+                        component,
+                        token: token.clone(),
+                        at: Instant::now(),
+                    },
+                );
+                (
+                    Some(id),
+                    Some(token),
+                    "Show the user each value with its page and quote, and the warnings. Only \
+                     after they approve, save_component with draft_id and confirm.",
+                )
+            }
+            None => (
+                None,
+                None,
+                "Not saved: fix every error from the sheet itself and propose again.",
+            ),
+        };
+        let out = ProposeOut {
+            review,
+            draft_id,
+            confirm,
+            next,
+        };
+        self.prove(
+            "propose_component",
+            &serde_json::json!({"sheet_id": p.sheet_id, "name": p.name}),
+            None,
+            false,
+            out,
+        )
+    }
+
+    #[tool(
+        description = "Save an approved component draft to the library as the next version \
+        of its name (never overwriting). Needs propose_component's confirm token, given after \
+        the user approved the values. Returns the name build_design takes."
+    )]
+    async fn save_component(
+        &self,
+        Parameters(p): Parameters<SaveComponent>,
+    ) -> Result<Json<Saved>, String> {
+        let lib = self.library()?;
+        let draft = {
+            let mut drafts = self.drafts.lock().map_err(|_| "draft store poisoned")?;
+            let d = drafts
+                .get(&p.draft_id)
+                .ok_or_else(|| format!("no draft {:?}: propose_component again", p.draft_id))?;
+            if d.at.elapsed() > PLAN_LIFETIME {
+                drafts.remove(&p.draft_id);
+                return Err("this draft is over an hour old: propose_component again".into());
+            }
+            if d.token != p.confirm {
+                return Err("refused: save_component needs the confirm token from its \
+                            propose_component, given after the user approved"
+                    .into());
+            }
+            drafts.remove(&p.draft_id).map(|d| d.component)
+        }
+        .ok_or("draft vanished")?;
+        let name = blocking(move || lib.keep(draft)).await?;
+        let saved = self
+            .library()?
+            .find(&name)
+            .ok_or("saved component not found")?;
+        let info = self
+            .library()?
+            .list()
+            .into_iter()
+            .find(|c| c.name == saved.name())
+            .ok_or("saved component not listed")?;
+        Ok(Json(Saved {
+            name,
+            covers_mhz: info.covers_mhz,
+            verified: info.verified,
+        }))
+    }
+
+    #[tool(
+        description = "Coax and transformers in the component library (from manufacturer \
+        sheets, by name@version), and the built-in cables. Instant."
+    )]
+    async fn list_components(&self) -> Result<Json<ComponentList>, String> {
+        let components = self.library.as_ref().map(|l| l.list()).unwrap_or_default();
+        Ok(Json(ComponentList {
+            components,
+            builtin_cables: rf::CABLES.iter().map(|c| c.name.to_string()).collect(),
+        }))
+    }
+
+    #[tool(
+        description = "One library component whole: every value, the sheet it came from, \
+        verified or not. Also its export: the JSON can be kept and shared. Instant."
+    )]
+    async fn get_component(
+        &self,
+        Parameters(p): Parameters<ComponentName>,
+    ) -> Result<Json<Proved<ComponentOut>>, String> {
+        let c = self
+            .library()?
+            .find(&p.name)
+            .ok_or_else(|| format!("no component {:?}", p.name))?;
+        let out = ComponentOut {
+            component: json(&c)?,
+        };
+        self.prove(
+            "get_component",
+            &serde_json::json!({"name": p.name}),
+            None,
+            false,
+            out,
+        )
+    }
+
+    #[tool(
         description = "Prove a result: run the tool call behind a receipt again from the \
         receipt alone (its arguments, the whole design, nothing from memory) and compare \
         result hashes. reproduced=true means the same engine binary and wirecraft build \
@@ -771,10 +1094,17 @@ impl Wirecraft {
         if !replay::replayable(&receipt.tool) {
             return Err(format!("receipts from {} cannot be replayed", receipt.tool));
         }
-        let engine = self.engine.clone();
-        blocking(move || Ok(replay::verify(&engine, engine_id.as_ref(), &receipt)))
-            .await
-            .map(Json)
+        let (engine, lib) = (self.engine.clone(), self.library.clone());
+        blocking(move || {
+            Ok(replay::verify(
+                &engine,
+                lib.as_deref(),
+                engine_id.as_ref(),
+                &receipt,
+            ))
+        })
+        .await
+        .map(Json)
     }
 
     #[tool(

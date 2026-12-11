@@ -1,5 +1,6 @@
 //! Run a receipt again from what it recorded, nothing else.
 
+use crate::components::Library;
 use crate::design::{self, BuildDesign, Cut};
 use crate::jobs::{self, JobKind, JobSpec};
 use crate::proof::{judge, EngineId, Receipt, Verdict};
@@ -33,7 +34,7 @@ fn to_value(v: impl serde::Serialize) -> Result<Value, String> {
 }
 
 /// The result the receipt's tool gives today on the receipt's inputs.
-pub fn rerun(engine: &Path, r: &Receipt) -> Result<Value, String> {
+pub fn rerun(engine: &Path, lib: Option<&Library>, r: &Receipt) -> Result<Value, String> {
     let design = || {
         r.design
             .as_ref()
@@ -56,7 +57,7 @@ pub fn rerun(engine: &Path, r: &Receipt) -> Result<Value, String> {
         "build_design" => {
             let b: BuildDesign =
                 serde_json::from_value(r.args.clone()).map_err(|e| e.to_string())?;
-            to_value(design::summary(&id(), &design::build_design(&b)?))
+            to_value(design::summary(&id(), &design::build_design_with(&b, lib)?))
         }
         "load_design" => {
             let d = design::design_from_text(
@@ -104,6 +105,11 @@ pub fn rerun(engine: &Path, r: &Receipt) -> Result<Value, String> {
     }
 }
 
-pub fn verify(engine: &Path, engine_id: Option<&EngineId>, r: &Receipt) -> Verdict {
-    judge(r, rerun(engine, r), engine_id)
+pub fn verify(
+    engine: &Path,
+    lib: Option<&Library>,
+    engine_id: Option<&EngineId>,
+    r: &Receipt,
+) -> Verdict {
+    judge(r, rerun(engine, lib, r), engine_id)
 }

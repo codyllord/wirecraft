@@ -1,7 +1,7 @@
 //! Transmitter, coax, transformer and analyser reading: everything between radio and antenna.
 
 use egui::{ComboBox, DragValue, Ui};
-use model::{Antenna, Feedline, Measured, MeasuredAt, TunerKind, TunerSettings};
+use model::{Antenna, Components, Feedline, Measured, MeasuredAt, TunerKind, TunerSettings};
 
 const NO_COAX: &str = "No coax";
 
@@ -12,6 +12,10 @@ pub struct Station {
     ratio: f64,
     /// `None` uses the guess.
     transformer_loss_db: Option<f64>,
+    /// A transformer from the file's components (a manufacturer sheet), by name.
+    transformer: Option<String>,
+    /// Parts from manufacturer sheets that came with the project file.
+    components: Components,
     tuner: Option<TunerSettings>,
     use_measured: bool,
     measured: Measured,
@@ -27,6 +31,8 @@ impl Default for Station {
             length_m: 15.0,
             ratio: 1.0,
             transformer_loss_db: None,
+            transformer: None,
+            components: Components::default(),
             tuner: None,
             use_measured: false,
             measured: Measured {
@@ -44,6 +50,8 @@ impl Station {
     pub fn use_transformer(&mut self, a: &Antenna) {
         self.ratio = a.feed.impedance_ratio;
         self.transformer_loss_db = a.feed.transformer_loss_db;
+        self.transformer = a.feed.transformer.clone();
+        self.components = a.components.clone();
         self.use_measured = false;
         // a reading belongs to the antenna it was taken on
         self.has_reading = false;
@@ -66,6 +74,8 @@ impl Station {
     pub fn apply(&self, a: &mut Antenna) {
         a.feed.impedance_ratio = self.ratio;
         a.feed.transformer_loss_db = self.transformer_loss_db;
+        a.feed.transformer = self.transformer.clone();
+        a.components = self.components.clone();
         a.feedline = self.cable.as_ref().map(|cable| Feedline {
             cable: cable.clone(),
             length_m: self.length_m,
@@ -82,7 +92,11 @@ impl Station {
                 ui.selectable_value(&mut self.cable, None, NO_COAX);
                 for c in &rf::CABLES {
                     let name = Some(c.name.to_string());
-                    ui.selectable_value(&mut self.cable, name, c.name);
+                    ui.selectable_value(&mut self.cable, name, &*c.name);
+                }
+                for c in &self.components.coax {
+                    let name = Some(c.name.clone());
+                    ui.selectable_value(&mut self.cable, name, format!("{} (sheet)", c.name));
                 }
             });
         if self.cable.is_some() {
@@ -98,6 +112,15 @@ impl Station {
     }
 
     fn transformer(&mut self, ui: &mut Ui) {
+        if let Some(name) = self.transformer.clone() {
+            ui.horizontal(|ui| {
+                ui.label(format!("Transformer: {name}, loss from its sheet"));
+                if ui.button("Use a fixed loss").clicked() {
+                    self.transformer = None;
+                }
+            });
+            return;
+        }
         number(
             ui,
             "Transformer ratio",

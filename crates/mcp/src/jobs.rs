@@ -546,6 +546,7 @@ mod tests {
             wire: None,
             feedline: None,
             transformer_loss_db: None,
+            transformer: None,
             tuner: None,
             name: None,
         })
@@ -609,6 +610,7 @@ mod tests {
             wire: None,
             feedline: None,
             transformer_loss_db: None,
+            transformer: None,
             tuner: None,
             name: None,
         })

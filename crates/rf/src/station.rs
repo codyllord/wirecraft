@@ -25,15 +25,91 @@ pub fn reading_applies(m: model::Measured, freq_mhz: f64) -> bool {
     (m.freq_mhz - freq_mhz).abs() <= MEASUREMENT_REACH * freq_mhz
 }
 
-fn coax_of(a: &Antenna) -> Result<Option<(&'static Cable, f64)>, String> {
+/// The feedline's cable: one from the file's components (a manufacturer sheet) first, then
+/// the built-in table.
+fn coax_of(a: &Antenna) -> Result<Option<(Cable, f64)>, String> {
     a.feedline
         .as_ref()
         .map(|f| {
-            cable(&f.cable)
+            a.components
+                .coax(&f.cable)
+                .map(Cable::from)
+                .or_else(|| cable(&f.cable).cloned())
                 .map(|c| (c, f.length_m))
                 .ok_or_else(|| format!("unknown coax {:?}", f.cable))
         })
         .transpose()
+}
+
+/// A transformer from a sheet, and whether the frequency is outside what the sheet covers.
+type SheetLoss<'a> = (&'a model::TransformerSpec, bool);
+
+/// The transformer's loss at a frequency, and the sheet it came from if it did.
+fn transformer_loss(a: &Antenna, freq_mhz: f64) -> Result<(f64, Option<SheetLoss<'_>>), String> {
+    match &a.feed.transformer {
+        None => Ok((a.feed.effective_transformer_loss_db(), None)),
+        Some(name) => {
+            let t = a
+                .components
+                .transformer(name)
+                .ok_or_else(|| format!("no transformer {name:?} among the file's components"))?;
+            let (loss, outside) = t.loss_at(freq_mhz);
+            Ok((loss, Some((t, outside))))
+        }
+    }
+}
+
+/// Coax is modelled as 50 ohm line throughout.
+const COAX_OHM: f64 = 50.0;
+
+fn check_components(a: &Antenna) -> Result<(), String> {
+    let rising = |t: &[[f64; 2]]| {
+        !t.is_empty()
+            && t.iter().all(|p| p[0] > 0.0 && p[1].is_finite())
+            && t.windows(2).all(|w| w[0][0] < w[1][0])
+    };
+    for c in &a.components.coax {
+        if !(rising(&c.loss_db_per_100m) && c.loss_db_per_100m.iter().all(|p| p[1] > 0.0)) {
+            return Err(format!(
+                "coax {}: loss table must be positive, rising frequency",
+                c.name
+            ));
+        }
+        if !(c.velocity_factor > 0.0 && c.velocity_factor <= 1.0) {
+            return Err(format!("coax {}: velocity factor must be in 0..1", c.name));
+        }
+    }
+    for t in &a.components.transformer {
+        if !(rising(&t.loss_db) && t.loss_db.iter().all(|p| p[1] >= 0.0) && t.ratio > 0.0) {
+            return Err(format!(
+                "transformer {}: needs a positive ratio and a loss table, not negative, rising frequency",
+                t.name
+            ));
+        }
+    }
+    if let Some(f) = &a.feedline {
+        if let Some(c) = a.components.coax(&f.cable) {
+            if (c.z0_ohm - COAX_OHM).abs() > 0.05 * COAX_OHM {
+                return Err(format!(
+                    "coax {} is {} ohm; the power budget models 50 ohm coax only",
+                    c.name, c.z0_ohm
+                ));
+            }
+        }
+    }
+    if let Some(name) = &a.feed.transformer {
+        let t = a
+            .components
+            .transformer(name)
+            .ok_or_else(|| format!("no transformer {name:?} among the file's components"))?;
+        if (t.ratio - a.feed.impedance_ratio).abs() > 1e-6 * t.ratio {
+            return Err(format!(
+                "transformer {} is {}:1 but the feed says {}:1",
+                t.name, t.ratio, a.feed.impedance_ratio
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn tuner_of(a: &Antenna) -> Option<Tuner> {
@@ -52,6 +128,7 @@ fn tuner_of(a: &Antenna) -> Option<Tuner> {
 /// Problems with the station description that can be found without solving anything.
 pub fn check_station(a: &Antenna) -> Result<(), String> {
     let not_negative = |v: f64| v.is_finite() && v >= 0.0;
+    check_components(a)?;
     coax_of(a)?;
     if a.feedline
         .as_ref()
@@ -101,31 +178,62 @@ pub fn predict(
         }
     }
     let coax = coax_of(a)?;
+    let (transformer_loss_db, sheet) = transformer_loss(a, freq_mhz)?;
+    let coax_sheet = a
+        .feedline
+        .as_ref()
+        .and_then(|f| a.components.coax(&f.cable));
+    let cable_range = coax.as_ref().map(|(c, _)| c.covers());
+    let has_coax = coax.is_some();
+    let lmr400 = coax.as_ref().is_some_and(|(c, _)| c.name == "LMR-400");
     let budget = budget(&Inputs {
         power_w,
         freq_mhz,
         antenna: simulated,
         ratio: a.feed.impedance_ratio,
-        transformer_loss_db: a.feed.effective_transformer_loss_db(),
+        transformer_loss_db,
         coax,
         measured,
         shares,
         grounded: a.is_grounded(),
         tuner: tuner_of(a),
     })?;
-    if a.feed.has_transformer() && a.feed.transformer_loss_db.is_none() {
+    if let Some((t, outside)) = sheet {
+        notes.push(format!(
+            "transformer loss {transformer_loss_db:.2} dB from {} ({})",
+            t.name,
+            t.source.cite()
+        ));
+        if outside {
+            notes.push(format!(
+                "{freq_mhz} MHz is outside the {}-{} MHz its sheet covers: loss held at the \
+                 nearest point",
+                t.loss_db[0][0],
+                t.loss_db[t.loss_db.len() - 1][0]
+            ));
+        }
+    } else if a.feed.has_transformer() && a.feed.transformer_loss_db.is_none() {
         notes.push(format!(
             "transformer loss of {} dB is a guess",
             model::GUESSED_TRANSFORMER_LOSS_DB
         ));
     }
-    if coax.is_some() && (a.feed.z0_ohm - 50.0).abs() > 1e-9 {
+    if let Some(c) = coax_sheet {
+        notes.push(format!("coax loss from {} ({})", c.name, c.source.cite()));
+        if let Some((lo, hi)) = cable_range.filter(|(lo, hi)| freq_mhz < *lo || freq_mhz > *hi) {
+            notes.push(format!(
+                "{freq_mhz} MHz is outside the {lo}-{hi} MHz its sheet covers: loss \
+                 extrapolated as the square root of frequency"
+            ));
+        }
+    }
+    if has_coax && (a.feed.z0_ohm - 50.0).abs() > 1e-9 {
         notes.push(format!(
             "coax figures assume 50 ohm cable, not the file's z0 of {} ohm",
             a.feed.z0_ohm
         ));
     }
-    if coax.is_some_and(|(c, _)| c.name == "LMR-400") && freq_mhz < 50.0 {
+    if coax_sheet.is_none() && lmr400 && freq_mhz < 50.0 {
         notes.push("LMR-400 loss below 50 MHz is extrapolated from its datasheet".into());
     }
     match &budget.network {
@@ -232,5 +340,79 @@ mod tests {
         let a = efhw("[feedline]\ncable = \"wet string\"\nlength_m = 10.0");
         assert!(predict(&a, 14.1, Complex64::new(50.0, 0.0), SHARES, 100.0).is_err());
         assert!(impedance_at_radio(&a, 14.1, Complex64::new(50.0, 0.0)).is_none());
+    }
+
+    fn with_sheet_parts(ratio: f64, z0: f64) -> Antenna {
+        let source = model::Source {
+            title: "test sheet".into(),
+            sheet_sha256: "ab".repeat(32),
+            verified: true,
+            pages: vec![1],
+        };
+        let mut a = efhw("[feedline]\ncable = \"Sheet coax@1\"\nlength_m = 30.48");
+        a.feed.transformer = Some("Sheet unun@1".into());
+        a.components.coax.push(model::CoaxSpec {
+            name: "Sheet coax@1".into(),
+            z0_ohm: z0,
+            velocity_factor: 0.8,
+            // 1 dB per 100 ft at 10 MHz is 3.2808 dB per 100 m
+            loss_db_per_100m: vec![[1.0, 1.0], [10.0, 3.280_839_9], [100.0, 10.0]],
+            source: source.clone(),
+        });
+        a.components.transformer.push(model::TransformerSpec {
+            name: "Sheet unun@1".into(),
+            ratio,
+            loss_db: vec![[3.5, 0.2], [14.0, 0.4], [28.0, 0.8]],
+            max_power_w: Some(100.0),
+            source,
+        });
+        a
+    }
+
+    #[test]
+    fn sheet_parts_replace_the_guess_and_say_where_they_came_from() {
+        let a = with_sheet_parts(49.0, 50.0);
+        check_station(&a).unwrap();
+        let p = predict(&a, 7.0, Complex64::new(2450.0, 0.0), SHARES, 100.0).unwrap();
+        // 7 MHz lies between 3.5 (0.2 dB) and 14 (0.4 dB)
+        let t = p
+            .budget
+            .losses
+            .iter()
+            .find(|s| s.name == "Transformer")
+            .unwrap();
+        let through = 10f64.powf(-(0.2 + 0.2 * 3.5 / 10.5) / 10.0);
+        let coax = p.budget.losses.iter().find(|s| s.name == "Coax").unwrap();
+        assert!((t.watts - (100.0 - coax.watts) * (1.0 - through)).abs() < 1e-9);
+        // 30.48 m is 100 ft: about 1 dB matched at 10 MHz
+        assert!(
+            (p.budget.coax_matched_loss_db - 1.0).abs() < 0.2,
+            "{}",
+            p.budget.coax_matched_loss_db
+        );
+        let notes = p.notes.join("\n");
+        assert!(!notes.contains("guess"), "{notes}");
+        assert!(notes.contains("Sheet unun@1") && notes.contains("test sheet, sheet abababab"));
+        assert!(notes.contains("coax loss from Sheet coax@1"));
+        let p = predict(&a, 50.0, Complex64::new(2450.0, 0.0), SHARES, 100.0).unwrap();
+        assert!(
+            p.notes.iter().any(|n| n.contains("outside the 3.5-28 MHz")),
+            "{:?}",
+            p.notes
+        );
+    }
+
+    #[test]
+    fn sheet_parts_must_fit_the_feed() {
+        let e = check_station(&with_sheet_parts(64.0, 50.0)).unwrap_err();
+        assert!(e.contains("64:1 but the feed says 49:1"), "{e}");
+        let e = check_station(&with_sheet_parts(49.0, 75.0)).unwrap_err();
+        assert!(e.contains("50 ohm coax only"), "{e}");
+        let mut a = with_sheet_parts(49.0, 50.0);
+        a.feed.transformer = Some("missing".into());
+        assert!(check_station(&a).is_err());
+        // and the file round-trips with its parts
+        let a = with_sheet_parts(49.0, 50.0);
+        assert_eq!(Antenna::from_toml(&a.to_toml().unwrap()).unwrap(), a);
     }
 }
