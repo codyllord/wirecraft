@@ -1,0 +1,116 @@
+//! Run a receipt again from what it recorded, nothing else.
+
+use crate::design::{self, BuildDesign, Cut, TextFormat};
+use crate::jobs::{self, JobKind, JobSpec};
+use crate::proof::{judge, EngineId, Receipt, Verdict};
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
+
+/// Tools whose receipts can be replayed, and how long that takes.
+pub fn replayable(tool: &str) -> bool {
+    matches!(
+        tool,
+        "describe_template"
+            | "list_presets"
+            | "build_design"
+            | "load_design"
+            | "analyze"
+            | "pattern"
+            | "sweep"
+            | "optimise"
+    )
+}
+
+fn arg<T: DeserializeOwned>(args: &Value, name: &str) -> Result<T, String> {
+    serde_json::from_value(args.get(name).cloned().unwrap_or(Value::Null))
+        .map_err(|e| format!("receipt argument {name}: {e}"))
+}
+
+fn to_value(v: impl serde::Serialize) -> Result<Value, String> {
+    serde_json::to_value(v).map_err(|e| e.to_string())
+}
+
+/// The result the receipt's tool gives today on the receipt's inputs.
+pub fn rerun(engine: &Path, r: &Receipt) -> Result<Value, String> {
+    let design = || {
+        r.design
+            .as_ref()
+            .ok_or_else(|| "receipt has no design".to_string())
+    };
+    let id = || -> String {
+        r.args
+            .get("design_id")
+            .or_else(|| r.result.get("design_id"))
+            .and_then(Value::as_str)
+            .unwrap_or("d?")
+            .to_string()
+    };
+    match r.tool.as_str() {
+        "describe_template" => to_value(design::describe_template(
+            &arg::<String>(&r.args, "kind")?,
+            arg(&r.args, "freq_mhz")?,
+        )?),
+        "list_presets" => to_value(design::list_presets()),
+        "build_design" => {
+            let b: BuildDesign =
+                serde_json::from_value(r.args.clone()).map_err(|e| e.to_string())?;
+            to_value(design::summary(&id(), &design::build_design(&b)?))
+        }
+        "load_design" => {
+            let d = match (
+                arg::<Option<String>>(&r.args, "text")?,
+                arg::<Option<String>>(&r.args, "path")?,
+            ) {
+                (Some(text), _) => design::design_from_text(
+                    &text,
+                    arg::<Option<TextFormat>>(&r.args, "format")?.unwrap_or(TextFormat::Toml),
+                    "text",
+                )?,
+                (None, Some(path)) => design::load_design(Path::new(&path))?,
+                _ => return Err("receipt has neither text nor path".into()),
+            };
+            to_value(design::summary(&id(), &d))
+        }
+        "analyze" => to_value(design::analyze(
+            engine,
+            &id(),
+            design()?,
+            &arg::<Vec<f64>>(&r.args, "freqs_mhz")?,
+            arg(&r.args, "power_w")?,
+        )?),
+        "pattern" => to_value(design::pattern(
+            engine,
+            &id(),
+            design()?,
+            arg(&r.args, "freq_mhz")?,
+            arg::<Cut>(&r.args, "cut")?,
+            arg(&r.args, "through_deg")?,
+        )?),
+        "sweep" | "optimise" => {
+            let spec: JobSpec =
+                serde_json::from_value(r.args.clone()).map_err(|e| e.to_string())?;
+            match spec.kind {
+                JobKind::Sweep => to_value(jobs::sweep(engine, &spec.design_id, design()?, &spec)?),
+                JobKind::Optimise => {
+                    let never = AtomicBool::new(false);
+                    let got = jobs::optimise(
+                        engine,
+                        &spec.design_id,
+                        design()?,
+                        &spec,
+                        &never,
+                        |_, _| {},
+                    )?;
+                    to_value(got.out)
+                }
+            }
+        }
+        other => Err(format!("receipts from {other} cannot be replayed")),
+    }
+}
+
+pub fn verify(engine: &Path, engine_id: Option<&EngineId>, r: &Receipt) -> Verdict {
+    judge(r, rerun(engine, r), engine_id)
+}

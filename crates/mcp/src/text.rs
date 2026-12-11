@@ -25,6 +25,13 @@ in clients with MCP Apps; you cannot see that view, so use render_design when yo
 look at the design.
 9. render_design pictures are for showing the user and checking the geometry looks as \
 intended. Take numbers from the tool results, never by measuring a picture.
+10. Sweeps and optimisation are jobs: plan_job first. If it returns a confirm token, show \
+the user the plan (summary, est_seconds_max, notes) and wait for their yes before run_job; \
+never pass the token on your own judgment. A refused plan says why: report it, do not work \
+around it.
+11. Results carry provenance.receipt. When the user asks where a number came from, give the \
+receipt; verify_receipt replays it and shows it reproduces. Before giving a final answer \
+with numbers in it, pass the answer to audit_answer and fix every ungrounded number it lists.
 
 Workflow and wording: the design_antenna prompt.";
 
@@ -54,7 +61,13 @@ modelling is least trustworthy.
 - **Transformers and tuners are ideal ratios plus a fixed or Q-derived loss**, not models \
 of real cores. An unstated transformer loss is a 1 dB guess.
 - **Template dimensions are rules of thumb**, near resonance but not optimised.
-- **Optimisation is not available through this server yet.**
+- **Optimisation varies template lengths only** (by up to 25%, one frequency at a time), \
+and judges gain towards azimuth 0 at the main lobe's takeoff angle. It refuses \
+impedance goals where the impedance does not converge. Its result is a local optimum from \
+the starting design, not the best antenna possible.
+- **Reproducible is not the same as right.** A receipt that replays proves the number \
+came from the engine on those inputs; whether NEC-2 models the real antenna well is what \
+the rest of this list is about.
 ";
 
 pub fn design_prompt(request: &str) -> String {
@@ -85,8 +98,11 @@ power budget,
 down and why,
    - the assumptions, and anything from wirecraft://limits that matters here.
    Every number must come from a tool result. Do not add estimates of your own.
-7. Offer a render_design with the pattern overlay, export_design so they can open it in \
-the wirecraft app, and to compare variants (another feed end, height or counterpoise) with further analyze calls.
+7. Before sending the report, run it through audit_answer and fix anything ungrounded.
+8. Offer a render_design with the pattern overlay, export_design so they can open it in \
+the wirecraft app, to compare variants (another feed end, height or counterpoise) with \
+further analyze calls, an SWR sweep, or an optimisation (plan_job; the user agrees to the \
+plan before it runs).
 "
     )
 }

@@ -1,7 +1,9 @@
 //! The MCP face of `design`: tools, the workflow prompt and the limits resource.
 
 use crate::design::{self, BuildDesign, Cut, Design, Format, OverlayName, ViewName};
-use crate::text;
+use crate::jobs::{self, JobSpec, Plan};
+use crate::proof::{self, Ledger, Proved};
+use crate::{replay, text};
 use rmcp::handler::server::router::prompt::PromptRouter;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
@@ -20,7 +22,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// Designs are kept in memory for the life of the process; past this many the oldest go.
 const MAX_DESIGNS: usize = 200;
@@ -33,6 +37,9 @@ pub struct Wirecraft {
     designs: Arc<Mutex<Designs>>,
     /// Whether tools may read and write files on this machine.
     files: bool,
+    /// Receipts for every result with numbers in it (see `proof`).
+    ledger: Arc<Mutex<Ledger>>,
+    jobs: Arc<Mutex<Jobs>>,
     tool_router: ToolRouter<Self>,
     prompt_router: PromptRouter<Self>,
 }
@@ -43,7 +50,177 @@ struct Designs {
     by_id: HashMap<String, Design>,
 }
 
+impl Designs {
+    fn keep(&mut self, design: Design) -> String {
+        while self.by_id.len() >= MAX_DESIGNS {
+            let oldest = self
+                .by_id
+                .keys()
+                .min_by_key(|k| k[1..].parse::<u32>().unwrap_or(0))
+                .cloned();
+            match oldest {
+                Some(k) => self.by_id.remove(&k),
+                None => break,
+            };
+        }
+        self.next += 1;
+        let id = format!("d{}", self.next);
+        self.by_id.insert(id.clone(), design);
+        id
+    }
+}
+
+/// Jobs kept, finished or not; past this the oldest that are not running go.
+const MAX_JOBS: usize = 50;
+/// A plan the user agreed to an hour ago is not the plan they would agree to now.
+const PLAN_LIFETIME: Duration = Duration::from_secs(3600);
+const DEFAULT_WAIT_S: u32 = 20;
+/// Under common client request timeouts (60 s).
+const MAX_WAIT_S: u32 = 50;
+
+#[derive(Serialize, JsonSchema, Clone, Copy, PartialEq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    /// Waiting for run_job.
+    Planned,
+    Running,
+    Done,
+    Failed,
+    /// Stopped by cancel_job. A cancelled optimise still reports its best so far.
+    Cancelled,
+}
+
+struct Job {
+    spec: JobSpec,
+    plan: Plan,
+    /// Single use; None when the plan needs no confirmation or it has been spent.
+    token: Option<String>,
+    planned_at: Instant,
+    phase: Phase,
+    trials: Option<u32>,
+    started: Option<Instant>,
+    took_s: Option<f64>,
+    result: Option<serde_json::Value>,
+    error: Option<String>,
+    cancel: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+struct Jobs {
+    next: u32,
+    by_id: HashMap<String, Job>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct PlanOut {
+    pub job_id: String,
+    /// Pass to run_job once the user has agreed. Null: the job is quick, run it directly.
+    pub confirm: Option<String>,
+    #[serde(flatten)]
+    pub plan: Plan,
+    pub next: &'static str,
+}
+
 #[derive(Deserialize, JsonSchema)]
+pub struct RunJob {
+    pub job_id: String,
+    /// The token plan_job returned, given only after the user agreed to that plan.
+    pub confirm: Option<String>,
+    /// Seconds to wait for the result before returning the job's progress instead;
+    /// default 20, at most 50. Poll job_status after that.
+    pub wait_s: Option<u32>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct JobId {
+    pub job_id: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct JobStatus {
+    pub job_id: String,
+    pub phase: Phase,
+    pub summary: String,
+    pub est_seconds_max: f64,
+    /// Optimise: engine runs so far.
+    pub trials_done: Option<u32>,
+    pub elapsed_s: Option<f64>,
+    /// The job's result, with its provenance receipt, once it has one.
+    pub result: Option<serde_json::Value>,
+    pub error: Option<String>,
+}
+
+fn new_token() -> Result<String, String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|e| format!("no randomness for a token: {e}"))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn json<T: Serialize>(v: &T) -> Result<serde_json::Value, String> {
+    serde_json::to_value(v).map_err(|e| e.to_string())
+}
+
+/// Run a started job and file its receipt. Locks one store at a time, never two.
+fn execute(
+    engine: &Path,
+    d: &Design,
+    spec: &JobSpec,
+    cancel: &AtomicBool,
+    mut progress: impl FnMut(usize),
+    designs: &Mutex<Designs>,
+    ledger: &Mutex<Ledger>,
+) -> Result<serde_json::Value, String> {
+    let (tool, mut value, keep) = match spec.kind {
+        jobs::JobKind::Sweep => (
+            "sweep",
+            json(&jobs::sweep(engine, &spec.design_id, d, spec)?)?,
+            None,
+        ),
+        jobs::JobKind::Optimise => {
+            let got = jobs::optimise(engine, &spec.design_id, d, spec, cancel, |t, _| progress(t))?;
+            let moved = got.out.changes.iter().any(|c| c.from_m != c.to_m);
+            ("optimise", json(&got.out)?, moved.then_some(got.design))
+        }
+    };
+    // a stopped search is a partial result: replaying the spec would run it to the end
+    let tool = if cancel.load(Ordering::Relaxed) {
+        "optimise (cancelled)"
+    } else {
+        tool
+    };
+    let provenance = ledger.lock().map_err(|_| "ledger poisoned")?.record(
+        tool,
+        json(spec)?,
+        Some(d),
+        true,
+        value.clone(),
+    )?;
+    if let Some(better) = keep {
+        let id = designs
+            .lock()
+            .map_err(|_| "design store poisoned")?
+            .keep(better);
+        value["new_design_id"] = id.into();
+    }
+    value["provenance"] = json(&provenance)?;
+    Ok(value)
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct VerifyArgs {
+    /// A receipt id from a result's provenance.
+    pub receipt: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct AuditArgs {
+    /// The answer as you are about to give it to the user, whole.
+    pub text: String,
+    /// Receipts to check against; default every receipt this server holds.
+    pub receipts: Option<Vec<String>>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
 pub struct DescribeTemplate {
     /// Template kind from list_templates.
     pub kind: String,
@@ -51,7 +228,7 @@ pub struct DescribeTemplate {
     pub freq_mhz: f64,
 }
 
-#[derive(Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema)]
 pub struct LoadDesign {
     /// The file's contents, e.g. from export_design or the user's own file. Use this
     /// rather than `path` for anything not on the server's machine.
@@ -62,7 +239,7 @@ pub struct LoadDesign {
     pub path: Option<String>,
 }
 
-#[derive(Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema)]
 pub struct Analyze {
     pub design_id: String,
     /// MHz, at most 8.
@@ -71,7 +248,7 @@ pub struct Analyze {
     pub power_w: Option<f64>,
 }
 
-#[derive(Deserialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema)]
 pub struct PatternArgs {
     pub design_id: String,
     pub freq_mhz: f64,
@@ -169,33 +346,63 @@ async fn blocking<T: Send + 'static>(
 
 #[tool_router]
 impl Wirecraft {
-    pub fn new(engine: PathBuf, files: bool) -> Self {
+    pub fn new(engine: PathBuf, files: bool, ledger: Ledger) -> Self {
         Wirecraft {
             engine,
             designs: Arc::default(),
             files,
+            ledger: Arc::new(Mutex::new(ledger)),
+            jobs: Arc::default(),
             tool_router: Self::tool_router(),
             prompt_router: Self::prompt_router(),
         }
     }
 
     fn keep(&self, design: Design) -> Result<String, String> {
-        let mut store = self.designs.lock().map_err(|_| "design store poisoned")?;
-        while store.by_id.len() >= MAX_DESIGNS {
-            let oldest = store
-                .by_id
-                .keys()
-                .min_by_key(|k| k[1..].parse::<u32>().unwrap_or(0))
-                .cloned();
-            match oldest {
-                Some(k) => store.by_id.remove(&k),
-                None => break,
-            };
-        }
-        store.next += 1;
-        let id = format!("d{}", store.next);
-        store.by_id.insert(id.clone(), design);
-        Ok(id)
+        Ok(self
+            .designs
+            .lock()
+            .map_err(|_| "design store poisoned")?
+            .keep(design))
+    }
+
+    /// File a result in the ledger and attach its receipt.
+    fn prove<T: Serialize>(
+        &self,
+        tool: &str,
+        args: &impl Serialize,
+        design: Option<&Design>,
+        engine_used: bool,
+        result: T,
+    ) -> Result<Json<Proved<T>>, String> {
+        let provenance = self.ledger.lock().map_err(|_| "ledger poisoned")?.record(
+            tool,
+            json(args)?,
+            design,
+            engine_used,
+            json(&result)?,
+        )?;
+        Ok(Json(Proved { result, provenance }))
+    }
+
+    fn status(&self, id: &str) -> Result<JobStatus, String> {
+        let store = self.jobs.lock().map_err(|_| "job store poisoned")?;
+        let j = store.by_id.get(id).ok_or_else(|| {
+            format!("no job {id:?}: plan_job first (jobs do not outlive the server)")
+        })?;
+        Ok(JobStatus {
+            job_id: id.into(),
+            phase: j.phase,
+            summary: j.plan.summary.clone(),
+            est_seconds_max: j.plan.est_seconds_max,
+            trials_done: j.trials,
+            elapsed_s: j
+                .took_s
+                .or_else(|| j.started.map(|s| s.elapsed().as_secs_f64()))
+                .map(|s| design::round(s, 1)),
+            result: j.result.clone(),
+            error: j.error.clone(),
+        })
     }
 
     fn get(&self, id: &str) -> Result<Design, String> {
@@ -235,16 +442,18 @@ impl Wirecraft {
     async fn describe_template(
         &self,
         Parameters(p): Parameters<DescribeTemplate>,
-    ) -> Result<Json<design::TemplateDetail>, String> {
-        design::describe_template(&p.kind, p.freq_mhz).map(Json)
+    ) -> Result<Json<Proved<design::TemplateDetail>>, String> {
+        let out = design::describe_template(&p.kind, p.freq_mhz)?;
+        self.prove("describe_template", &p, None, false, out)
     }
 
     #[tool(
         description = "Named grounds, coax cables (with datasheet loss) and tuner types \
         that build_design accepts. Instant."
     )]
-    async fn list_presets(&self) -> Json<design::Presets> {
-        Json(design::list_presets())
+    async fn list_presets(&self) -> Result<Json<Proved<design::Presets>>, String> {
+        let none = serde_json::json!({});
+        self.prove("list_presets", &none, None, false, design::list_presets())
     }
 
     #[tool(
@@ -256,10 +465,10 @@ impl Wirecraft {
     async fn build_design(
         &self,
         Parameters(b): Parameters<BuildDesign>,
-    ) -> Result<Json<design::DesignSummary>, String> {
+    ) -> Result<Json<Proved<design::DesignSummary>>, String> {
         let d = design::build_design(&b)?;
         let id = self.keep(d.clone())?;
-        Ok(Json(design::summary(&id, &d)))
+        self.prove("build_design", &b, None, false, design::summary(&id, &d))
     }
 
     #[tool(
@@ -271,21 +480,21 @@ impl Wirecraft {
     async fn load_design(
         &self,
         Parameters(p): Parameters<LoadDesign>,
-    ) -> Result<Json<design::DesignSummary>, String> {
-        let d = match (p.text, p.path) {
+    ) -> Result<Json<Proved<design::DesignSummary>>, String> {
+        let d = match (&p.text, &p.path) {
             (Some(text), None) => design::design_from_text(
-                &text,
+                text,
                 p.format.unwrap_or(design::TextFormat::Toml),
                 "text",
             )?,
             (None, Some(path)) => {
                 self.files_allowed("load_design's path")?;
-                design::load_design(Path::new(&path))?
+                design::load_design(Path::new(path))?
             }
             _ => return Err("give exactly one of text or path".into()),
         };
         let id = self.keep(d.clone())?;
-        Ok(Json(design::summary(&id, &d)))
+        self.prove("load_design", &p, None, false, design::summary(&id, &d))
     }
 
     #[tool(
@@ -298,12 +507,17 @@ impl Wirecraft {
     async fn analyze(
         &self,
         Parameters(p): Parameters<Analyze>,
-    ) -> Result<Json<design::Analysis>, String> {
+    ) -> Result<Json<Proved<design::Analysis>>, String> {
         let d = self.get(&p.design_id)?;
-        let engine = self.engine.clone();
-        blocking(move || design::analyze(&engine, &p.design_id, &d, &p.freqs_mhz, p.power_w))
-            .await
-            .map(Json)
+        let (engine, id, freqs, power, design) = (
+            self.engine.clone(),
+            p.design_id.clone(),
+            p.freqs_mhz.clone(),
+            p.power_w,
+            d.clone(),
+        );
+        let out = blocking(move || design::analyze(&engine, &id, &design, &freqs, power)).await?;
+        self.prove("analyze", &p, Some(&d), true, out)
     }
 
     #[tool(
@@ -314,14 +528,265 @@ impl Wirecraft {
     async fn pattern(
         &self,
         Parameters(p): Parameters<PatternArgs>,
-    ) -> Result<Json<design::PatternOut>, String> {
+    ) -> Result<Json<Proved<design::PatternOut>>, String> {
         let d = self.get(&p.design_id)?;
+        let (engine, id, design) = (self.engine.clone(), p.design_id.clone(), d.clone());
+        let (freq, cut, through) = (p.freq_mhz, p.cut, p.through_deg);
+        let out =
+            blocking(move || design::pattern(&engine, &id, &design, freq, cut, through)).await?;
+        self.prove("pattern", &p, Some(&d), true, out)
+    }
+
+    #[tool(
+        description = "Plan a slow job and get its estimate before running anything: a \
+        sweep (feed impedance and SWR from start_mhz to stop_mhz in step_mhz steps, at most \
+        201 points, two meshes) or an optimise (search a build_design design's template \
+        lengths, `vary` by key, default the tuning lengths, for `goals` at freq_mhz). Times \
+        one solve on the design to estimate. Impedance goals are refused where the feed \
+        impedance does not converge (end-fed wires). Returns job_id and, when the job may \
+        take over 5 s, a single-use confirm token: show the user the summary, estimate and \
+        notes, and only after they agree call run_job with it."
+    )]
+    async fn plan_job(
+        &self,
+        Parameters(spec): Parameters<JobSpec>,
+    ) -> Result<Json<PlanOut>, String> {
+        let d = self.get(&spec.design_id)?;
+        let (engine, s) = (self.engine.clone(), spec.clone());
+        let plan = blocking(move || jobs::plan(&engine, &d, &s)).await?;
+        let token = if plan.needs_confirm {
+            Some(new_token()?)
+        } else {
+            None
+        };
+        let mut store = self.jobs.lock().map_err(|_| "job store poisoned")?;
+        while store.by_id.len() >= MAX_JOBS {
+            let oldest = store
+                .by_id
+                .iter()
+                .filter(|(_, j)| j.phase != Phase::Running)
+                .min_by_key(|(k, _)| k[1..].parse::<u32>().unwrap_or(0))
+                .map(|(k, _)| k.clone());
+            match oldest {
+                Some(k) => store.by_id.remove(&k),
+                None => break,
+            };
+        }
+        store.next += 1;
+        let job_id = format!("j{}", store.next);
+        store.by_id.insert(
+            job_id.clone(),
+            Job {
+                spec,
+                plan: plan.clone(),
+                token: token.clone(),
+                planned_at: Instant::now(),
+                phase: Phase::Planned,
+                trials: None,
+                started: None,
+                took_s: None,
+                result: None,
+                error: None,
+                cancel: Arc::default(),
+            },
+        );
+        let next = if token.is_some() {
+            "Show the user the summary, est_seconds_max and notes. Only after they agree, \
+             call run_job with job_id and this confirm token. The token works once and only \
+             for this exact job; to change anything, plan again."
+        } else {
+            "Quick: call run_job with job_id, no token needed."
+        };
+        Ok(Json(PlanOut {
+            job_id,
+            confirm: token,
+            plan,
+            next,
+        }))
+    }
+
+    #[tool(
+        description = "Run a planned job: the job_id from plan_job and, if it gave one, its \
+        confirm token (only after the user agreed). One job runs at a time. Waits up to \
+        wait_s (default 20) for the result, then returns progress; poll job_status for the \
+        rest. An optimise stores its improved design as new_design_id."
+    )]
+    async fn run_job(&self, Parameters(p): Parameters<RunJob>) -> Result<Json<JobStatus>, String> {
+        let (spec, cancel, d) = {
+            let mut store = self.jobs.lock().map_err(|_| "job store poisoned")?;
+            if let Some((id, _)) = store.by_id.iter().find(|(_, j)| j.phase == Phase::Running) {
+                return Err(format!(
+                    "job {id} is running; one job at a time: wait for it or cancel_job it"
+                ));
+            }
+            let job = store
+                .by_id
+                .get_mut(&p.job_id)
+                .ok_or_else(|| format!("no job {:?}: plan_job first", p.job_id))?;
+            if job.phase != Phase::Planned {
+                return Err(format!(
+                    "job {} is {:?}, not waiting to run: plan_job again to run it again",
+                    p.job_id, job.phase
+                ));
+            }
+            if job.planned_at.elapsed() > PLAN_LIFETIME {
+                job.phase = Phase::Cancelled;
+                job.token = None;
+                return Err("this plan is over an hour old: plan_job again".into());
+            }
+            if let Some(token) = &job.token {
+                if p.confirm.as_deref() != Some(token.as_str()) {
+                    return Err(
+                        "refused: this job needs the confirm token from its plan_job, \
+                                given after the user agreed to the plan"
+                            .into(),
+                    );
+                }
+            }
+            let d = self.get(&job.spec.design_id)?;
+            job.token = None;
+            job.phase = Phase::Running;
+            job.started = Some(Instant::now());
+            (job.spec.clone(), job.cancel.clone(), d)
+        };
+        let (engine, designs, ledger, jobs, id) = (
+            self.engine.clone(),
+            self.designs.clone(),
+            self.ledger.clone(),
+            self.jobs.clone(),
+            p.job_id.clone(),
+        );
+        tokio::task::spawn_blocking(move || {
+            let tell = |trials: usize| {
+                if let Some(j) = jobs.lock().ok().as_mut().and_then(|s| s.by_id.get_mut(&id)) {
+                    j.trials = Some(trials as u32);
+                }
+            };
+            let outcome = execute(&engine, &d, &spec, &cancel, tell, &designs, &ledger);
+            let mut store = jobs.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(j) = store.by_id.get_mut(&id) {
+                j.took_s = j.started.map(|s| s.elapsed().as_secs_f64());
+                match outcome {
+                    Ok(v) => {
+                        j.phase = if cancel.load(Ordering::Relaxed) {
+                            Phase::Cancelled
+                        } else {
+                            Phase::Done
+                        };
+                        j.result = Some(v);
+                    }
+                    Err(e) => {
+                        j.phase = Phase::Failed;
+                        j.error = Some(e);
+                    }
+                }
+            }
+        });
+        let wait = Duration::from_secs(u64::from(
+            p.wait_s.unwrap_or(DEFAULT_WAIT_S).min(MAX_WAIT_S),
+        ));
+        let deadline = Instant::now() + wait;
+        loop {
+            let status = self.status(&p.job_id)?;
+            if status.phase != Phase::Running || Instant::now() >= deadline {
+                return Ok(Json(status));
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+
+    #[tool(description = "A job's phase, progress and, once finished, its result. Instant.")]
+    async fn job_status(
+        &self,
+        Parameters(p): Parameters<JobId>,
+    ) -> Result<Json<JobStatus>, String> {
+        self.status(&p.job_id).map(Json)
+    }
+
+    #[tool(
+        description = "Stop a running job after its current engine run, or drop a planned \
+        one. A stopped optimise keeps and reports its best design so far."
+    )]
+    async fn cancel_job(
+        &self,
+        Parameters(p): Parameters<JobId>,
+    ) -> Result<Json<JobStatus>, String> {
+        {
+            let mut store = self.jobs.lock().map_err(|_| "job store poisoned")?;
+            let j = store
+                .by_id
+                .get_mut(&p.job_id)
+                .ok_or_else(|| format!("no job {:?}", p.job_id))?;
+            j.cancel.store(true, Ordering::Relaxed);
+            if j.phase == Phase::Planned {
+                j.phase = Phase::Cancelled;
+                j.token = None;
+            }
+        }
+        self.status(&p.job_id).map(Json)
+    }
+
+    #[tool(
+        description = "Prove a result: run the tool call behind a receipt again from the \
+        receipt alone (its arguments, the whole design, nothing from memory) and compare \
+        result hashes. reproduced=true means the same engine binary and wirecraft build \
+        give byte-identical numbers. Same cost as the original call; an optimise receipt \
+        is refused here (replay it with `wirecraft-mcp verify` on the server)."
+    )]
+    async fn verify_receipt(
+        &self,
+        Parameters(p): Parameters<VerifyArgs>,
+    ) -> Result<Json<proof::Verdict>, String> {
+        let (receipt, engine_id) = {
+            let ledger = self.ledger.lock().map_err(|_| "ledger poisoned")?;
+            let r = ledger.get(&p.receipt).cloned().ok_or_else(|| {
+                format!(
+                    "no receipt {:?} in the last receipts this server holds",
+                    p.receipt
+                )
+            })?;
+            (r, ledger.engine.clone())
+        };
+        if receipt.tool == "optimise" {
+            return Err(
+                "an optimise replay reruns the whole search: use `wirecraft-mcp verify \
+                        LEDGER RECEIPT` on the server"
+                    .into(),
+            );
+        }
+        if !replay::replayable(&receipt.tool) {
+            return Err(format!("receipts from {} cannot be replayed", receipt.tool));
+        }
         let engine = self.engine.clone();
-        blocking(move || {
-            design::pattern(&engine, &p.design_id, &d, p.freq_mhz, p.cut, p.through_deg)
-        })
-        .await
-        .map(Json)
+        blocking(move || Ok(replay::verify(&engine, engine_id.as_ref(), &receipt)))
+            .await
+            .map(Json)
+    }
+
+    #[tool(
+        description = "Check an answer before giving it: finds every number in `text` and \
+        looks for it in the receipts' results and the user's inputs, at the precision it is \
+        written with. Lists numbers not found (ungrounded): remove them, or replace them \
+        with a tool result, before answering. Band names, list markers and model numbers \
+        are skipped. Instant."
+    )]
+    async fn audit_answer(
+        &self,
+        Parameters(p): Parameters<AuditArgs>,
+    ) -> Result<Json<proof::Audit>, String> {
+        let ledger = self.ledger.lock().map_err(|_| "ledger poisoned")?;
+        let picked: Vec<&proof::Receipt> = match &p.receipts {
+            None => ledger.recent().collect(),
+            Some(ids) => {
+                let missing: Vec<&String> =
+                    ids.iter().filter(|i| ledger.get(i).is_none()).collect();
+                if !missing.is_empty() {
+                    return Err(format!("no receipts {missing:?}"));
+                }
+                ledger.recent().filter(|r| ids.contains(&r.id)).collect()
+            }
+        };
+        Ok(Json(proof::audit(&p.text, picked)))
     }
 
     #[tool(

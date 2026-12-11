@@ -8,7 +8,7 @@ use std::path::Path;
 /// Far-field sampling used for pattern runs.
 const STEP_DEG: u32 = 5;
 /// Changes beyond these, when the mesh is made twice as fine, mean "not converged".
-const MAX_IMPEDANCE_CHANGE: f64 = 0.05;
+pub const MAX_IMPEDANCE_CHANGE: f64 = 0.05;
 const MAX_GAIN_CHANGE_DB: f64 = 0.2;
 const MAX_EFFICIENCY_CHANGE: f64 = 0.02;
 

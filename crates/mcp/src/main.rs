@@ -4,7 +4,10 @@
 
 mod design;
 mod http;
+mod jobs;
+mod proof;
 mod render;
+mod replay;
 mod server;
 mod text;
 mod viewer;
@@ -13,8 +16,9 @@ use rmcp::ServiceExt;
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-usage: wirecraft-mcp [--engine PATH]
-       wirecraft-mcp --http ADDR [--token-file PATH] [--allow-host NAME]... [--files]
+usage: wirecraft-mcp [--engine PATH] [--ledger PATH | --no-ledger]
+       wirecraft-mcp --http ADDR [--token-file PATH] [--allow-host NAME]... [--files] [ledger]
+       wirecraft-mcp verify LEDGER [RECEIPT]... [--engine PATH]
 
 Serves wirecraft over MCP on stdin/stdout. Register it with an MCP client, e.g.
   claude mcp add wirecraft -- /path/to/wirecraft-mcp
@@ -27,13 +31,23 @@ a known host: loopback names, the address bound, this machine's name, or any
 --allow-host (e.g. the name a reverse proxy forwards). Over HTTP the tools do not read
 or write files on this machine unless --files is given. GET /healthz needs no token.
 
+Every result with numbers in it gets a receipt, appended to the ledger (JSON lines):
+--ledger PATH, else $XDG_STATE_HOME/wirecraft/receipts.jsonl (~/.local/state/...).
+--no-ledger keeps receipts in memory only. `verify` replays receipts from a ledger,
+all of them or those named, and reports which reproduce byte for byte.
+
 The NEC engine is found as for `wirecraft`: --engine, $WIRECRAFT_NEC_ENGINE, nec2++ beside
 this program, or the pinned necpp build.";
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
+    if args.peek().map(String::as_str) == Some("verify") {
+        args.next();
+        return verify(args.collect());
+    }
     let mut engine = None;
+    let (mut ledger_path, mut no_ledger) = (None, false);
     let (mut http, mut token_file, mut hosts, mut files) = (None, None, Vec::new(), false);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -42,6 +56,8 @@ async fn main() -> ExitCode {
             "--token-file" => token_file = args.next().map(std::path::PathBuf::from),
             "--allow-host" => hosts.extend(args.next()),
             "--files" => files = true,
+            "--ledger" => ledger_path = args.next().map(std::path::PathBuf::from),
+            "--no-ledger" => no_ledger = true,
             "--version" | "-V" => {
                 println!("wirecraft-mcp {}", env!("CARGO_PKG_VERSION"));
                 return ExitCode::SUCCESS;
@@ -64,8 +80,16 @@ async fn main() -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
+    let ledger = match open_ledger(&engine, ledger_path, no_ledger) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("wirecraft-mcp: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
     if let Some(addr) = http {
-        return match serve_http(engine, &addr, token_file, hosts, files).await {
+        let server = server::Wirecraft::new(engine, files, ledger);
+        return match serve_http(server, &addr, token_file, hosts, files).await {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("wirecraft-mcp: {e}");
@@ -77,7 +101,7 @@ async fn main() -> ExitCode {
         eprintln!("wirecraft-mcp: --token-file, --allow-host and --files go with --http");
         return ExitCode::from(2);
     }
-    let service = match server::Wirecraft::new(engine, true)
+    let service = match server::Wirecraft::new(engine, true, ledger)
         .serve(rmcp::transport::stdio())
         .await
     {
@@ -94,8 +118,106 @@ async fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn default_ledger() -> Option<std::path::PathBuf> {
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| {
+            std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".local/state"))
+        })?;
+    Some(state.join("wirecraft").join("receipts.jsonl"))
+}
+
+fn open_ledger(
+    engine: &std::path::Path,
+    path: Option<std::path::PathBuf>,
+    off: bool,
+) -> Result<proof::Ledger, String> {
+    if off && path.is_some() {
+        return Err("--ledger and --no-ledger together".into());
+    }
+    let engine_id = proof::EngineId::of(engine)?;
+    let path = if off {
+        None
+    } else {
+        Some(
+            path.or_else(default_ledger)
+                .ok_or("no place for the receipt ledger: give --ledger PATH (or --no-ledger)")?,
+        )
+    };
+    proof::Ledger::open(path, Some(engine_id))
+        .map_err(|e| format!("{e} (or run with --ledger PATH / --no-ledger)"))
+}
+
+/// `wirecraft-mcp verify LEDGER [RECEIPT]... [--engine PATH]`
+fn verify(args: Vec<String>) -> ExitCode {
+    let mut engine = None;
+    let mut rest = Vec::new();
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        if a == "--engine" {
+            engine = it.next().map(std::path::PathBuf::from);
+        } else {
+            rest.push(a);
+        }
+    }
+    let Some((ledger, ids)) = rest.split_first() else {
+        eprintln!("usage: wirecraft-mcp verify LEDGER [RECEIPT]... [--engine PATH]");
+        return ExitCode::from(2);
+    };
+    let engine = engine.unwrap_or_else(nec::default_engine);
+    let run = || -> Result<bool, String> {
+        let engine_id = proof::EngineId::of(&engine)?;
+        let receipts = proof::read_ledger(std::path::Path::new(ledger))?;
+        let picked: Vec<&proof::Receipt> = receipts
+            .iter()
+            .filter(|r| ids.is_empty() || ids.contains(&r.id))
+            .filter(|r| replay::replayable(&r.tool))
+            .collect();
+        if let Some(missing) = ids.iter().find(|i| !receipts.iter().any(|r| &r.id == *i)) {
+            return Err(format!("no receipt {missing} in {ledger}"));
+        }
+        let mut all = true;
+        for r in &picked {
+            let v = replay::verify(&engine, Some(&engine_id), r);
+            let mark = if v.reproduced { "ok  " } else { "FAIL" };
+            println!("{mark} {} {}", v.receipt, v.tool);
+            if v.same_engine == Some(false) {
+                println!(
+                    "     engine differs from the one recorded ({})",
+                    engine.display()
+                );
+            }
+            if !v.same_wirecraft {
+                println!(
+                    "     recorded by {}, replayed by {}",
+                    r.wirecraft,
+                    proof::build_id()
+                );
+            }
+            for d in &v.differences {
+                println!("     {d}");
+            }
+            if let Some(e) = &v.error {
+                println!("     {e}");
+            }
+            all &= v.reproduced;
+        }
+        println!("{} receipts replayed", picked.len());
+        Ok(all)
+    };
+    match run() {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(e) => {
+            eprintln!("wirecraft-mcp: {e}");
+            ExitCode::from(2)
+        }
+    }
+}
+
 async fn serve_http(
-    engine: std::path::PathBuf,
+    server: server::Wirecraft,
     addr: &str,
     token_file: Option<std::path::PathBuf>,
     hosts: Vec<String>,
@@ -115,5 +237,5 @@ async fn serve_http(
         hosts,
         files,
     };
-    http::serve(engine, options).await
+    http::serve(server, options).await
 }

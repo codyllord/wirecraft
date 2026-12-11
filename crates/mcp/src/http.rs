@@ -15,7 +15,6 @@ use axum::Router;
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use std::net::SocketAddr;
-use std::path::PathBuf;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
@@ -114,7 +113,7 @@ async fn stopped(cancel: CancellationToken) {
     cancel.cancel();
 }
 
-pub async fn serve(engine: PathBuf, o: HttpOptions) -> Result<(), String> {
+pub async fn serve(base: Wirecraft, o: HttpOptions) -> Result<(), String> {
     if o.token.is_none() && !o.addr.ip().is_loopback() {
         return Err(format!(
             "{} is reachable from other machines: give --token-file (or \
@@ -127,7 +126,6 @@ pub async fn serve(engine: PathBuf, o: HttpOptions) -> Result<(), String> {
     let config = StreamableHttpServerConfig::default()
         .with_allowed_hosts(hosts.clone())
         .with_cancellation_token(cancel.child_token());
-    let base = Wirecraft::new(engine, o.files);
     let mcp = StreamableHttpService::new(
         move || Ok(base.clone()),
         Arc::new(LocalSessionManager::default()),

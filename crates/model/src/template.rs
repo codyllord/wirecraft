@@ -30,7 +30,9 @@ pub enum Field<'a> {
     Count(&'static str, &'a mut u32),
 }
 
-#[derive(Clone, Debug)]
+/// Serialised for provenance receipts, so a job on a template design can be replayed.
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Template {
     Dipole {
         length_m: f64,

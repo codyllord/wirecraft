@@ -1,6 +1,7 @@
 # Driving wirecraft from an agent (MCP) — design
 
-Status: M1 and M1.5 (pictures) built 2026-12-02 (`crates/mcp`). M2-M4 not started.
+Status: M1 and M1.5 (pictures) built 2026-12-02 (`crates/mcp`). M2 (jobs) and the proof layer
+built 2026-12-10. Component spec sheets designed, not built. M3-M4 not started.
 
 Decided 2026-12-02: stdio transport now, streamable HTTP later; confirm threshold 5 s of
 estimated engine time; M1 before the end-fed fix.
@@ -172,7 +173,23 @@ These are wirecraft changes, independent of MCP, and the MCP is only as grounded
    the instructions tell the agent to keep export_design's text. The scene geometry moved from the GUI into `crates/view`, so the app and the
    server cannot drift apart. Later: an interactive view through MCP Apps, where clients
    support it.
-2. **M2 jobs:** `plan_job`/`run_job` with tokens, `sweep`, `optimise`, progress, cancel.
+2. **M2 jobs (done, 2026-12-10):** `plan_job` / `run_job` / `job_status` / `cancel_job`, kinds
+   `sweep` and `optimise` (`crates/mcp/src/jobs.rs`). `plan_job` times one solve on the design
+   (a fine-mesh impedance solve for a sweep, a two-mesh convergence check for an optimise) and
+   estimates the worst case from it: sweep = 2 meshes x points, optimise = `opt::MAX_TRIALS`
+   + 3. Over 5 s it returns a 128-bit single-use token. The job's spec is stored at plan time
+   and `run_job` takes only `job_id` + token, so nothing can be widened after the user agreed;
+   a wrong token is refused without spending the right one; plans expire after an hour; one
+   job runs at a time. `run_job` waits up to 50 s then returns progress (polling works for
+   stateless HTTP clients too; no MCP progress notifications yet). Sweeps solve every point on
+   both meshes and flag each; `lowest_swr` and the SWR <= 2 bands use reliable points only,
+   at the radio end when there is coax. `optimise` refuses resonance/SWR goals when the
+   starting design's impedance does not converge (G1), runs `opt` with the design's own
+   station (coax, tuner, loads kept), re-checks the result on two meshes, and stores it as a
+   new design (`new_design_id`). Designs now keep their template for this; loaded files
+   cannot be optimised. Not done: `explore`, `compare`, multi-frequency goals (G3).
+2b. **Proof layer (done, 2026-12-10):** see "Proving answers" below.
+2c. **Component spec sheets (designed):** see below; waiting on Cody's decisions.
 3. **M3 site + goals:** G2 `fit_to_site`, `explore`, G3, G4.
 4. **M4 end-fed:** G1, validated against real measurements before `optimise` lifts its
    refusal.
@@ -180,6 +197,114 @@ These are wirecraft changes, independent of MCP, and the MCP is only as grounded
 Testing: unit tests per tool on the example projects (golden JSON), a token test (changed
 parameters or a reused token are refused), and an end-to-end check with Claude on ~10
 queries, asserting that every number in the final answer appears in a tool result.
+
+## Proving answers
+
+The claim is "every number came from a deterministic tool, not from the model". That claim
+has three parts, and each needs its own evidence:
+
+| claim | evidence | where |
+|---|---|---|
+| this number is what the tools output on these inputs | **receipt + replay** | `proof.rs`, `replay.rs`, `verify_receipt`, `wirecraft-mcp verify` |
+| the agent's answer contains only tool numbers | **audit** | `audit_answer` |
+| the tools' numbers are right | **validation** | test suite (dipole theory, nec2c, golden decks), phase 7 measurements |
+
+**Receipts.** Every tool result with numbers in it (describe_template, list_presets,
+build_design, load_design, analyze, pattern, sweep, optimise) is appended to a JSON-lines
+ledger: tool, arguments, the whole design worked on (antenna + template), the wirecraft
+build (version + git commit, stamped by `build.rs`, `-dirty` if the tree was), the engine
+binary's SHA-256, the result, and the SHA-256 of the result less its volatile fields
+(timings, server-assigned ids). The result carries `provenance {receipt, result_sha256,
+built_by}`. The ledger defaults to `$XDG_STATE_HOME/wirecraft/receipts.jsonl`; one write per
+receipt on an O_APPEND file so two servers cannot tear a line; it is read back on start, so
+audits and verification outlive restarts.
+
+**Replay.** A receipt is replayed from itself alone, not from server memory: the recorded
+design and arguments go back through the same functions, and the new result's hash is
+compared. NEC-2 and the rf models are deterministic, so the same engine binary and build give
+byte-identical output; `verify` reports a different engine or build separately, and lists
+the fields that moved if the hash differs. `verify_receipt` does it over MCP (optimise
+excepted: it reruns the whole search); `wirecraft-mcp verify LEDGER [RECEIPT]...` does any
+or all of them and exits non-zero on a mismatch. A cancelled optimise is filed as
+`optimise (cancelled)` and not replayable, since its spec would run to the end. Tested end
+to end: build, optimise, sweep, analyze, then replay all of them from the ledger in a fresh
+process.
+
+**Audit.** `audit_answer(text)` finds every number in the agent's draft answer and looks for
+it in the receipts' results and arguments (the user's own inputs count), at the precision it
+is written with: 6.5 matches 6.52, 6.6 does not. Numbers inside result text (notes,
+assumptions) count. Skipped as names, not quantities: numbers glued to letters (RG-8X,
+LMR-400, d12), list markers, band names ("40 m band", "40/20/15"). What is left is returned as
+`ungrounded`; the instructions tell the agent to fix those before answering. It is
+deterministic and needs no model; it cannot tell a number quoted in the wrong place (a 20 m
+gain reported as the 40 m gain), so the context is returned with each match for a human to
+check.
+
+**What it does not prove.** That NEC-2 describes the real antenna. Reproducible is not
+right: the limits resource says so, and validation against theory, other engines and Cody's
+measurements (phase 7) is the only answer to that.
+
+Deployment note: the service on .77 runs with `ProtectHome=read-only`, so it needs
+`StateDirectory=wirecraft-mcp` and `--ledger /var/lib/wirecraft-mcp/receipts.jsonl`. The
+ledger grows by a few KB per call (it holds designs and results); rotate it by renaming, and
+verify old files with `wirecraft-mcp verify OLDFILE`.
+
+## Component spec sheets (designed, not built)
+
+Goal: "use the Belden 9913F7 I actually bought" or "my unun is a Palomar 49:1, here is its
+sheet" and have every number that comes from that sheet be as traceable as an engine number.
+The model must not be the thing that turns a PDF into numbers on trust.
+
+**Flow.**
+
+1. `import_sheet(pdf as base64, or text)` stores the document by SHA-256 in the server's data
+   dir and extracts text per page. Returns `sheet_id`, page count and page texts (long sheets:
+   `read_sheet(sheet_id, page)`).
+2. The agent reads the sheet and calls `propose_component(sheet_id, kind, name, fields)`, where
+   each number is `{value, unit, page, quote}`: `quote` is the shortest verbatim span of the
+   sheet holding it (a table row, a line).
+3. The server checks, deterministically, and returns a draft with a report:
+   - **evidence:** the quote is on the cited page (whitespace and hyphenation normalised), and
+     the value is in the quote by the audit's number rule. A value without a matching quote
+     is refused, not flagged;
+   - **units:** known units only, converted to the library's (dB/100 ft and dB/100 m both
+     accepted, stored as dB/100 m; pF, uH, W PEP vs CW kept apart);
+   - **physics:** coax loss positive and rising with frequency, and within a factor of the
+     sqrt(f) + f fit through its own points (catches a mis-read row); velocity factor in
+     0.6..1.0; Z0 near 50/75/93/450/600 or flagged; transformer ratio vs turns squared if both
+     given; transformer loss non-negative; trap self-resonance vs L and C;
+   - **coverage:** the frequencies the table covers, so using it outside is flagged (as
+     LMR-400 below 50 MHz is today).
+4. The user reviews the draft (a table: each value, its quote, its page) and the agent calls
+   `save_component(draft_id, confirm)` with a single-use token, as for jobs. Saved components
+   are immutable; a correction is a new version (`name@2`).
+5. Use: `build_design(feedline: {cable: "Belden 9913F7"}, transformer: "Palomar 49:1")`. A
+   transformer with a loss-vs-frequency table replaces the 1 dB guess (and its assumption).
+   Results cite component name, version and sheet SHA-256 + page in their notes; receipts
+   embed the component record, so a replay does not depend on the library. Project files
+   embed the components they use, so the GUI and other machines can open them.
+
+**Kinds, first round:** coax (Z0, VF, attenuation table, power rating table), transformer /
+unun (ratio, insertion loss vs frequency, power rating, optional measured SWR vs frequency
+into a stated load), wire (diameter, material, insulation: insulation is flagged, NEC-2 has
+no insulated wire). Later: traps and loading coils (L, Q at f, self-resonance), tuners.
+
+**Code changes this needs:** `rf::Cable` from a static table to owned data (the five built-in
+cables become library entries with their existing datasheet citations); a frequency-dependent
+transformer loss in `rf::budget`; `model::Antenna` gains embedded components; a `components`
+module in mcp with the store, checks and the three tools.
+
+**Decisions for Cody before building:**
+
+- PDF text extraction on the server (pure-Rust crate, or `pdftotext` from poppler as a
+  runtime dependency, like nec2++), so quotes are checked against the document itself. The
+  alternative, the agent pasting the text, makes the check only as good as its transcription.
+  Recommended: server-side.
+- Scanned sheets (images, no text layer): refuse in v1, or allow manual entry marked
+  `unverified` everywhere it is used. Recommended: allow, marked.
+- First kinds: coax + transformer, since the EFHW's unun is the open question.
+- Where the library lives: the server's data dir on .77, shared by every client, with an
+  `export_component`/`import` path for the GUI.
 
 ## Open questions
 
