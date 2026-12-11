@@ -295,7 +295,7 @@ fn goal_list(goals: &[Goal], takeoff: Option<opt::Takeoff>) -> String {
 }
 
 /// One mesh for the whole sweep, fine enough for its top frequency.
-fn sweep_mesh(a: &model::Antenna, sweep: Sweep) -> Result<Mesh, String> {
+pub(crate) fn sweep_mesh(a: &model::Antenna, sweep: Sweep) -> Result<Mesh, String> {
     let mesh = Mesh::new(a, sweep.stop_mhz());
     for f in [sweep.start_mhz, sweep.stop_mhz()] {
         let errors: Vec<String> = model::check(a, &mesh, f)

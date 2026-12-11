@@ -290,7 +290,7 @@ pub fn vna(
         return Ok(());
     };
     let a = load(file)?;
-    let points = vna::simulation_points(&m);
+    let points = vna::simulation_points(&m, vna::MAX_SIMULATED);
     let (start_mhz, step_mhz, count) = points;
     let sweep = Sweep {
         start_mhz,
@@ -298,7 +298,9 @@ pub fn vna(
         count,
     };
     let mesh = Mesh::new(&a, sweep.stop_mhz());
-    report_issues(&a, &mesh, sweep.stop_mhz())?;
+    for freq in [sweep.start_mhz, sweep.stop_mhz()] {
+        report_issues(&a, &mesh, freq)?;
+    }
     let (coarse, fine) = nec::impedance_two_meshes(engine, &a, sweep)?;
     let z = |r: &[nec::FreqResult]| -> Vec<rf::Complex64> {
         r.iter()

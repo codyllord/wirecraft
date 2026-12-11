@@ -1104,15 +1104,21 @@ impl From<Plane> for model::MeasuredAt {
 pub struct ZSwr {
     pub r_ohm: f64,
     pub x_ohm: f64,
-    /// Against 50 ohm.
-    pub swr: f64,
+    /// Against 50 ohm. Null where the reflection is 1 or more (negative resistance: an
+    /// analyser reading near an open, or a calibration error).
+    pub swr: Option<f64>,
+}
+
+/// An SWR for JSON, which has no infinity.
+fn finite(swr: f64) -> Option<f64> {
+    swr.is_finite().then(|| round(swr, 2))
 }
 
 fn z_swr(z: rf::Complex64) -> ZSwr {
     ZSwr {
         r_ohm: round(z.re, 1),
         x_ohm: round(z.im, 1),
-        swr: round(rf::swr(z, rf::vna::REFERENCE_OHM), 2),
+        swr: finite(rf::swr(z, rf::vna::REFERENCE_OHM)),
     }
 }
 
@@ -1130,7 +1136,8 @@ pub struct CompareRow {
 #[derive(Serialize, JsonSchema)]
 pub struct LowestSwr {
     pub freq_mhz: f64,
-    pub swr: f64,
+    /// Null if no point has a reflection below 1.
+    pub swr: Option<f64>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -1157,17 +1164,47 @@ pub fn compare_measurement(
     d: &Design,
     touchstone: &str,
     at: Plane,
+    points: Option<u32>,
 ) -> Result<Comparison, String> {
     use rf::vna;
     let m = vna::Sweep::from_touchstone(touchstone)?;
     let a = &d.antenna;
-    let points = vna::simulation_points(&m);
+    let (lo, hi) = m.range_mhz();
+    check_freq(lo)?;
+    check_freq(hi)?;
+    // time one solve, and simulate as many points as fit in about CONFIRM_SECONDS: a
+    // design whose loads need one engine run per frequency gets fewer, never a long wait
+    // (a replay passes the count the receipt used, so timing cannot change the result)
+    let mesh = crate::jobs::sweep_mesh(
+        a,
+        nec::Sweep {
+            start_mhz: lo,
+            step_mhz: hi - lo,
+            count: 2,
+        },
+    )?;
+    let count = match points {
+        Some(n) => n,
+        None => {
+            let started = std::time::Instant::now();
+            nec::solve(
+                engine,
+                a,
+                &mesh.refined(),
+                nec::Sweep::single(hi),
+                nec::Request::Impedance,
+            )
+            .map_err(|e| e.to_string())?;
+            let per_run = started.elapsed().as_secs_f64().max(1e-3);
+            ((crate::jobs::CONFIRM_SECONDS / (2.0 * per_run)).floor() as u32).max(5)
+        }
+    };
+    let points = vna::simulation_points(&m, count);
     let sweep = nec::Sweep {
         start_mhz: points.0,
         step_mhz: points.1,
         count: points.2,
     };
-    geometry(a, sweep.stop_mhz())?;
     let (coarse, fine) = nec::impedance_two_meshes(engine, a, sweep).map_err(|e| e.to_string())?;
     let z = |r: &[nec::FreqResult]| -> Vec<rf::Complex64> {
         r.iter()
@@ -1178,7 +1215,7 @@ pub fn compare_measurement(
     let c = vna::compare(a, &m, at.into(), &freqs, &z(&coarse), &z(&fine))?;
     let lowest = |(f, s): (f64, f64)| LowestSwr {
         freq_mhz: round(f, 4),
-        swr: round(s, 2),
+        swr: finite(s),
     };
     Ok(Comparison {
         design_id: id.into(),
@@ -1649,7 +1686,7 @@ mod tests {
             let f = 13.9 + 0.02 * i as f64;
             text.push_str(&format!("{f} {} {}\n", r.feed.r_ohm, r.feed.x_ohm));
         }
-        let c = compare_measurement(&engine, "d1", &d, &text, Plane::Antenna).unwrap();
+        let c = compare_measurement(&engine, "d1", &d, &text, Plane::Antenna, None).unwrap();
         assert_eq!(c.rows.len(), 21);
         assert!(c.shift_pct.abs() < 1e-9, "{}", c.shift_pct);
         assert!(c
@@ -1657,7 +1694,7 @@ mod tests {
             .iter()
             .all(|r| (r.measured.r_ohm - r.simulated.r_ohm).abs() < 0.2 && r.converged));
         // the design has no coax, so a reading at the radio cannot be compared
-        let Err(e) = compare_measurement(&engine, "d1", &d, &text, Plane::Radio) else {
+        let Err(e) = compare_measurement(&engine, "d1", &d, &text, Plane::Radio, None) else {
             panic!("radio reading without coax accepted");
         };
         assert!(e.contains("needs the coax"), "{e}");

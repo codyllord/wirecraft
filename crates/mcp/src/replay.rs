@@ -91,6 +91,11 @@ pub fn rerun(engine: &Path, r: &Receipt) -> Result<Value, String> {
             design()?,
             &arg::<String>(&r.args, "touchstone")?,
             arg(&r.args, "at")?,
+            // as many points as the recorded run simulated
+            r.result
+                .get("rows")
+                .and_then(serde_json::Value::as_array)
+                .map(|rows| rows.len() as u32),
         )?),
         "pattern" => to_value(design::pattern(
             engine,

@@ -275,11 +275,15 @@ pub fn simulated_at(
 ) -> Result<Complex64, String> {
     match at {
         model::MeasuredAt::Antenna => Ok(simulated / a.feed.impedance_ratio),
-        model::MeasuredAt::Radio => impedance_at_radio(a, freq_mhz, simulated).ok_or_else(|| {
-            "a reading at the radio needs the coax in the design: add the feedline (cable \
-             and length), or say the reading was taken at the antenna"
-                .to_string()
-        }),
+        model::MeasuredAt::Radio => {
+            // an unknown cable is its own error, not "no coax"
+            coax_of(a)?.ok_or_else(|| {
+                "a reading at the radio needs the coax in the design: add the feedline \
+                 (cable and length), or say the reading was taken at the antenna"
+                    .to_string()
+            })?;
+            impedance_at_radio(a, freq_mhz, simulated).ok_or_else(|| "no coax".to_string())
+        }
     }
 }
 

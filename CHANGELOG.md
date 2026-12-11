@@ -14,7 +14,10 @@
   simulation at the point the analyser was connected, on both meshes:
   `wirecraft vna SWEEP.s1p [PROJECT] [--at antenna|radio]`, an overlay on the app's SWR plot,
   and the `compare_measurement` MCP tool
-- The app's radio-end SWR curve uses the coax's own impedance (missed in 0.2.1)
+- The radio-end impedance (app SWR curve, Smith chart, sweep jobs' `swr_at_radio`) uses the
+  coax's own impedance, missed in 0.2.1: receipts of sweeps through non-50-ohm sheet coax
+  made with 0.2.1 replay as changed
+- SWR is infinite, not negative, for a reflection of 1 or more
 
 ## 0.2.1 (2026-12-10)
 

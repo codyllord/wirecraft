@@ -149,8 +149,18 @@ impl Sweep {
             .unwrap_or((f64::NAN, f64::NAN))
     }
 
-    /// Impedance at a frequency inside the sweep, interpolated linearly between points.
+    /// Impedance at a frequency inside the sweep, interpolated linearly between points. A
+    /// frequency a rounding error past either end counts as the end.
     pub fn at(&self, freq_mhz: f64) -> Option<Complex64> {
+        let (lo, hi) = self.range_mhz();
+        let slack = 1e-9 * hi;
+        let freq_mhz = if (lo - slack..lo).contains(&freq_mhz) {
+            lo
+        } else if (hi..=hi + slack).contains(&freq_mhz) {
+            hi
+        } else {
+            freq_mhz
+        };
         let i = self.points.partition_point(|p| p.freq_mhz < freq_mhz);
         let hi = self.points.get(i)?;
         if (hi.freq_mhz - freq_mhz).abs() < 1e-12 {
@@ -217,15 +227,15 @@ impl Comparison {
     }
 }
 
-/// The frequencies to simulate a measured sweep at: evenly over its range, at most
-/// `MAX_SIMULATED`, as (start, step, count). `frequencies` lists them.
+/// The frequencies to simulate a measured sweep at: evenly over its range, at most `max`
+/// (and `MAX_SIMULATED`), as (start, step, count). `frequencies` lists them.
 pub fn frequencies((start, step, count): (f64, f64, u32)) -> Vec<f64> {
     (0..count).map(|i| start + step * f64::from(i)).collect()
 }
 
-pub fn simulation_points(measured: &Sweep) -> (f64, f64, u32) {
+pub fn simulation_points(measured: &Sweep, max: u32) -> (f64, f64, u32) {
     let (lo, hi) = measured.range_mhz();
-    let count = (measured.points.len() as u32).clamp(1, MAX_SIMULATED);
+    let count = (measured.points.len() as u32).clamp(1, max.clamp(2, MAX_SIMULATED));
     if count == 1 {
         return (lo, 0.0, 1);
     }
@@ -350,7 +360,7 @@ mod tests {
             text.push_str(&format!("{f} {} {}\n", z(f).re / 50.0, z(f).im / 50.0));
         }
         let m = Sweep::from_touchstone(&text).unwrap();
-        let points = simulation_points(&m);
+        let points = simulation_points(&m, MAX_SIMULATED);
         assert_eq!(points.2, 21);
         let freqs = frequencies(points);
         let sim: Vec<Complex64> = freqs.iter().map(|&f| z(f)).collect();
@@ -361,6 +371,30 @@ mod tests {
         // a reading at the radio needs the coax
         let e = compare(&a, &m, model::MeasuredAt::Radio, &freqs, &sim, &sim).unwrap_err();
         assert!(e.contains("needs the coax"), "{e}");
+    }
+
+    #[test]
+    fn rebuilt_end_points_land_inside_the_sweep() {
+        // 14027081 Hz to 30557630 Hz in 11 points: the last rebuilt point is an ulp past
+        let mut text = String::from("# HZ Z RI R 1\n");
+        for i in 0..=100u64 {
+            text.push_str(&format!(
+                "{} 50 0\n",
+                14_027_081 + i * (30_557_630 - 14_027_081) / 100
+            ));
+        }
+        let m = Sweep::from_touchstone(&text).unwrap();
+        for f in frequencies(simulation_points(&m, 11)) {
+            assert!(m.at(f).is_some(), "{f}");
+        }
+    }
+
+    #[test]
+    fn a_reflection_past_one_is_not_a_good_match() {
+        // |S11| a little over 1, as an uncalibrated NanoVNA can give near an open
+        let s = Sweep::from_touchstone("# MHz S MA R 50\n7.0 1.02 5\n7.1 0.2 0\n").unwrap();
+        assert!(s.points[0].swr(50.0).is_infinite());
+        assert_eq!(s.lowest_swr(50.0).0, 7.1);
     }
 
     #[test]

@@ -668,8 +668,9 @@ impl Wirecraft {
         Touchstone .s1p text) with the design's simulation over the same range, at the \
         point the analyser was connected (antenna, or radio end of the coax). Per frequency: \
         measured and simulated impedance and SWR, and whether the simulation converged; the \
-        lowest-SWR frequency of each and the shift between them. Up to 41 simulated \
-        frequencies on two meshes; about as fast as two analyze frequencies."
+        lowest-SWR frequency of each and the shift between them. Simulates up to 41 \
+        frequencies on two meshes, fewer on slow designs so it takes about 5 s at most \
+        (step_mhz says how far apart they are)."
     )]
     async fn compare_measurement(
         &self,
@@ -682,7 +683,8 @@ impl Wirecraft {
         let (engine, id, design) = (self.engine.clone(), p.design_id.clone(), d.clone());
         let (text, at) = (p.touchstone.clone(), p.at);
         let out =
-            blocking(move || design::compare_measurement(&engine, &id, &design, &text, at)).await?;
+            blocking(move || design::compare_measurement(&engine, &id, &design, &text, at, None))
+                .await?;
         self.prove("compare_measurement", &p, Some(&d), true, out)
     }
 
