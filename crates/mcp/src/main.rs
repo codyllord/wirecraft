@@ -22,7 +22,7 @@ usage: wirecraft-mcp [--engine PATH] [--ledger PATH | --no-ledger] [--library DI
        wirecraft-mcp verify LEDGER [RECEIPT]... [--engine PATH]
 
 Serves wirecraft over MCP on stdin/stdout. Register it with an MCP client, e.g.
-  claude mcp add wirecraft -- /path/to/wirecraft-mcp
+  claude mcp add -s user wirecraft -- /path/to/wirecraft-mcp
 
 With --http, serves streamable HTTP at http://ADDR/mcp instead (e.g. --http
 127.0.0.1:8770). Clients send `Authorization: Bearer <token>`, the token read from

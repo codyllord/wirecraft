@@ -84,8 +84,11 @@ from engine results rather than its own arithmetic. Every number it returns says
 converged and lists the inputs that were assumed.
 
 ```sh
-claude mcp add wirecraft -- /path/to/wirecraft-mcp    # Claude Code; other clients similarly
+claude mcp add -s user wirecraft -- /path/to/wirecraft-mcp    # Claude Code; other clients similarly
 ```
+
+`-s user` makes it available in every folder; without it, Claude Code registers the server only
+for the folder the command was run from.
 
 Tools: `list_templates`, `describe_template`, `list_presets`, `build_design`, `load_design`,
 `analyze`, `pattern`, `render_design` (a picture like the app's 3D view, PNG or SVG, with the
@@ -119,7 +122,7 @@ openssl rand -hex 32 > ~/.config/wirecraft-mcp.token && chmod 600 ~/.config/wire
     --allow-host myserver.lan
 curl http://myserver.lan:8770/healthz        # ok
 # on each client:
-claude mcp add --transport http wirecraft http://myserver.lan:8770/mcp \
+claude mcp add -s user --transport http wirecraft http://myserver.lan:8770/mcp \
     --header "Authorization: Bearer $(cat wirecraft-mcp.token)"
 ```
 
