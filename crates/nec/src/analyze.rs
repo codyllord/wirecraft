@@ -96,6 +96,20 @@ pub fn converge(engine: &Path, a: &Antenna, freq_mhz: f64) -> Result<Convergence
     })
 }
 
+/// Feed impedance across a sweep on the usual mesh and on one twice as fine, as (coarse,
+/// fine): the same check `converge` makes, for impedance only. One mesh serves the whole
+/// range, sized for its top.
+pub fn impedance_two_meshes(
+    engine: &Path,
+    a: &Antenna,
+    sweep: Sweep,
+) -> Result<(Vec<FreqResult>, Vec<FreqResult>), Error> {
+    let mesh = Mesh::new(a, sweep.stop_mhz());
+    let coarse = solve(engine, a, &mesh, sweep, Request::Impedance)?;
+    let fine = solve(engine, a, &mesh.refined(), sweep, Request::Impedance)?;
+    Ok((coarse, fine))
+}
+
 /// NEC's average gain test: with every loss removed, all input power must reach the far field.
 /// Returns that fraction; far from 1.0 means the geometry or mesh is upsetting the solver.
 pub fn average_gain_test(engine: &Path, a: &Antenna, freq_mhz: f64) -> Result<f64, Error> {

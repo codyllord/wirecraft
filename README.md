@@ -69,6 +69,8 @@ The command line tool:
 ```sh
 cargo run --release -p wirecraft-cli -- run examples/dipole-20m.toml --freq 14.1
 # also: check, sweep, deck. --engine /usr/bin/nec2c cross-checks against another engine
+cargo run --release -p wirecraft-cli -- vna mysweep.s1p examples/efhw-40m.toml --at radio
+# compares a NanoVNA sweep (Touchstone .s1p) with the simulation of the same range
 ```
 
 `cargo test` runs the test suite (it needs the engine). The engine is looked for in this

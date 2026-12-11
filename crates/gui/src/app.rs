@@ -26,6 +26,8 @@ pub struct App {
     /// Coils and traps, for a template or a file alike.
     pub loads: Vec<Load>,
     pub show_smith: bool,
+    /// An analyser sweep laid over the SWR plot.
+    pub analyser: crate::sweep_view::Analyser,
     pub optimiser: optimise::Optimiser,
     pub kept: Option<Kept>,
     pub editor: Editor,
@@ -56,6 +58,7 @@ impl App {
             station: Station::default(),
             loads: Vec::new(),
             show_smith: false,
+            analyser: Default::default(),
             optimiser: optimise::Optimiser::default(),
             kept: None,
             editor: Editor::default(),

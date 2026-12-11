@@ -8,6 +8,14 @@
   DX or 60-90° for NVIS), in the app and as the `takeoff` goal of optimise jobs
 - Optimise jobs say when a dimension stopped at its 25% limit
 
+## Unreleased
+
+- Analyser sweeps: read NanoVNA (Touchstone `.s1p`) files and compare them with the
+  simulation at the point the analyser was connected, on both meshes:
+  `wirecraft vna SWEEP.s1p [PROJECT] [--at antenna|radio]`, an overlay on the app's SWR plot,
+  and the `compare_measurement` MCP tool
+- The app's radio-end SWR curve uses the coax's own impedance (missed in 0.2.1)
+
 ## 0.2.1 (2026-12-10)
 
 - Coax of any impedance: a sheet cable is modelled as a line of its rated Z0 (53.5 ohm
