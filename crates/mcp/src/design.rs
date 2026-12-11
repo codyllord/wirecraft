@@ -720,6 +720,10 @@ pub struct AtElevation {
     /// Towards the azimuth asked for, if one was.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub towards_dbi: Option<f64>,
+    /// Ground distance of one sky-wave hop at this angle via a layer at layer_km, if asked:
+    /// geometry only, not a prediction that the band is open.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub one_hop_km: Option<f64>,
     /// Both figures moved at most 0.2 dB when the mesh was made twice as fine.
     pub reliable: bool,
 }
@@ -735,6 +739,11 @@ pub struct Elevations {
     /// e.g. the direction of a target region.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub azimuth_deg: Option<f64>,
+    /// Also give each elevation's one-hop ground distance via a reflecting layer this high,
+    /// km: about 300 for F2 (most HF DX), 110 for E. One hop covers at most about 3800 km
+    /// via F2; beyond that signals take several.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer_km: Option<f64>,
 }
 
 const ANGLE_STEP_DEG: f64 = 5.0;
@@ -764,6 +773,17 @@ impl Elevations {
                 "elevation {e}: the engine samples every 5 degrees from 0 to 90, so give \
                  multiples of 5 (nothing is interpolated)"
             ));
+        }
+        if let Some(h) = self.layer_km {
+            if self.elevations_deg.is_empty() {
+                return Err("layer_km needs elevations_deg".into());
+            }
+            if !(50.0..=1000.0).contains(&h) {
+                return Err(format!(
+                    "layer_km {h}: reflecting layers sit between about 90 and 500 km \
+                     (give 50 to 1000)"
+                ));
+            }
         }
         if let Some(az) = self.azimuth_deg {
             if self.elevations_deg.is_empty() {
@@ -799,6 +819,7 @@ impl Elevations {
                         best_dbi: round(best, 2),
                         best_azimuth_deg: az,
                         towards_dbi: towards.flatten().map(|g| round(g, 2)),
+                        one_hop_km: self.layer_km.map(|h| round(rf::hop::one_hop_km(e, h), -1)),
                         reliable: close(Some(best), coarse_best) && towards_ok,
                     })
                 })
@@ -1628,6 +1649,7 @@ mod tests {
         let angles = Elevations {
             elevations_deg: vec![5.0, 10.0, 15.0, 90.0],
             azimuth_deg: Some(0.0),
+            layer_km: Some(300.0),
         };
         let out = analyze(&engine, "d1", &d, &[14.1], Some(100.0), &angles).unwrap();
         let r = &out.results[0];
@@ -1643,14 +1665,18 @@ mod tests {
         assert!(at
             .iter()
             .all(|a| a.towards_dbi.is_some_and(|t| t <= a.best_dbi)));
+        // lower angles go further, and straight up comes straight down
+        assert!(at[0].one_hop_km > at[1].one_hop_km && at[3].one_hop_km == Some(0.0));
         // off the 5 degree grid is refused, not interpolated
         let off = Elevations {
             elevations_deg: vec![12.0],
             azimuth_deg: None,
+            layer_km: None,
         };
         let horizon = Elevations {
             elevations_deg: vec![0.0, 10.0],
             azimuth_deg: None,
+            layer_km: None,
         };
         let Err(e) = analyze(&engine, "d1", &d, &[14.1], None, &horizon) else {
             panic!("the ground null at 0 degrees was accepted");
