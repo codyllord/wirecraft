@@ -555,10 +555,11 @@ fn a_spec_sheet_becomes_a_part_a_design_uses() {
     proposal["transformer"]["loss"][1] = row(7.1, 0.03, "40m 7.1 0.30");
     let refused = s.tool("propose_component", proposal.clone()).unwrap();
     assert!(refused["draft_id"].is_null(), "{refused}");
-    assert!(refused["errors"][0]
-        .as_str()
+    assert!(refused["errors"]
+        .as_array()
         .unwrap()
-        .contains("0.03 is not in"));
+        .iter()
+        .any(|e| e.as_str().unwrap().contains("0.03 is not in")));
     proposal["transformer"]["loss"][1] = row(7.1, 0.30, "40m 7.1 0.30");
     let draft = s.tool("propose_component", proposal).unwrap();
     assert_eq!(draft["verified"], true, "{draft}");
@@ -626,14 +627,10 @@ fn a_spec_sheet_becomes_a_part_a_design_uses() {
         analysed["results"][0]["budget"]["notes"]
     );
     drop(bare);
-    // and every receipt, the build with its pinned part included, replays
+    // and every receipt replays, the build with its part included, without the library
+    std::fs::remove_dir_all(&library).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_wirecraft-mcp"))
-        .args([
-            "verify",
-            ledger.to_str().unwrap(),
-            "--library",
-            library.to_str().unwrap(),
-        ])
+        .args(["verify", ledger.to_str().unwrap()])
         .output()
         .unwrap();
     let report = String::from_utf8_lossy(&out.stdout);

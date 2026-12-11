@@ -51,7 +51,8 @@ impl Station {
         self.ratio = a.feed.impedance_ratio;
         self.transformer_loss_db = a.feed.transformer_loss_db;
         self.transformer = a.feed.transformer.clone();
-        self.components = a.components.clone();
+        // only the transformer belongs to the antenna; sheet coax stays with the station
+        self.components.transformer = a.components.transformer.clone();
         self.use_measured = false;
         // a reading belongs to the antenna it was taken on
         self.has_reading = false;
@@ -60,6 +61,7 @@ impl Station {
     /// Take everything a project file says; the transmitter power is not part of one.
     pub fn load(&mut self, a: &Antenna) {
         self.use_transformer(a);
+        self.components = a.components.clone();
         self.cable = a.feedline.as_ref().map(|f| f.cable.clone());
         if let Some(f) = &a.feedline {
             self.length_m = f.length_m;

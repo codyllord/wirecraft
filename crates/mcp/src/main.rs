@@ -19,7 +19,7 @@ use std::process::ExitCode;
 const USAGE: &str = "\
 usage: wirecraft-mcp [--engine PATH] [--ledger PATH | --no-ledger] [--library DIR | --no-library]
        wirecraft-mcp --http ADDR [--token-file PATH] [--allow-host NAME]... [--files] [ledger/library]
-       wirecraft-mcp verify LEDGER [RECEIPT]... [--engine PATH] [--library DIR]
+       wirecraft-mcp verify LEDGER [RECEIPT]... [--engine PATH]
 
 Serves wirecraft over MCP on stdin/stdout. Register it with an MCP client, e.g.
   claude mcp add wirecraft -- /path/to/wirecraft-mcp
@@ -186,28 +186,20 @@ fn open_ledger(
 /// `wirecraft-mcp verify LEDGER [RECEIPT]... [--engine PATH]`
 fn verify(args: Vec<String>) -> ExitCode {
     let mut engine = None;
-    let mut library = None;
     let mut rest = Vec::new();
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
         if a == "--engine" {
             engine = it.next().map(std::path::PathBuf::from);
-        } else if a == "--library" {
-            library = it.next().map(std::path::PathBuf::from);
         } else {
             rest.push(a);
         }
     }
     let Some((ledger, ids)) = rest.split_first() else {
-        eprintln!(
-            "usage: wirecraft-mcp verify LEDGER [RECEIPT]... [--engine PATH] [--library DIR]"
-        );
+        eprintln!("usage: wirecraft-mcp verify LEDGER [RECEIPT]... [--engine PATH]");
         return ExitCode::from(2);
     };
     let engine = engine.unwrap_or_else(nec::default_engine);
-    let library = library
-        .or_else(default_library)
-        .map(components::Library::new);
     let run = || -> Result<bool, String> {
         let engine_id = proof::EngineId::of(&engine)?;
         let receipts = proof::read_ledger(std::path::Path::new(ledger))?;
@@ -221,7 +213,7 @@ fn verify(args: Vec<String>) -> ExitCode {
         }
         let mut all = true;
         for r in &picked {
-            let v = replay::verify(&engine, library.as_ref(), Some(&engine_id), r);
+            let v = replay::verify(&engine, Some(&engine_id), r);
             let mark = if v.reproduced { "ok  " } else { "FAIL" };
             println!("{mark} {} {}", v.receipt, v.tool);
             if v.same_engine == Some(false) {

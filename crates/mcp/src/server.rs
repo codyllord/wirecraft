@@ -167,8 +167,13 @@ struct Draft {
 pub struct ImportSheet {
     /// Maker and part, e.g. "Belden 9913F7 datasheet".
     pub title: String,
-    /// The PDF, base64. The server pulls its text out page by page.
+    /// Link to the PDF on the maker's site: the server downloads it (public sites only).
+    /// Best: the PDF never passes through the conversation.
+    pub url: Option<String>,
+    /// The PDF, base64, when there is no link. The server pulls its text out page by page.
     pub pdf_base64: Option<String>,
+    /// Absolute path of the PDF ON THE SERVER'S MACHINE (servers that may read files only).
+    pub path: Option<String>,
     /// Or the sheet's text, when there is no PDF (a web page). Pages split by form feeds.
     /// Quotes are then checked against this text, which is less of a check.
     pub text: Option<String>,
@@ -181,6 +186,8 @@ pub struct SheetOut {
     pub origin: components::Origin,
     /// False for a scan: numbers cannot be checked and the part will be marked unverified.
     pub text_layer: bool,
+    /// Pages without text (scanned): numbers from them cannot be checked.
+    pub scanned_pages: Vec<u32>,
     #[schemars(schema_with = "design::count_schema")]
     pub page_count: usize,
     /// The first pages' text, as quotes must match it.
@@ -572,7 +579,8 @@ impl Wirecraft {
         &self,
         Parameters(b): Parameters<BuildDesign>,
     ) -> Result<Json<Proved<design::DesignSummary>>, String> {
-        let d = design::build_design_with(&b, self.library.as_deref())?;
+        let parts = self.library.as_deref().map(components::Parts::Library);
+        let d = design::build_design_with(&b, parts.as_ref())?;
         let id = self.keep(d.clone())?;
         // the receipt names the exact library versions used, not "the latest"
         let mut pinned = b.clone();
@@ -583,7 +591,7 @@ impl Wirecraft {
         self.prove(
             "build_design",
             &pinned,
-            None,
+            Some(&d),
             false,
             design::summary(&id, &d),
         )
@@ -857,8 +865,8 @@ impl Wirecraft {
 
     #[tool(
         description = "Bring in a manufacturer's spec sheet (coax, transformer/unun/balun) \
-        so its numbers can be used: the PDF as base64 (the server extracts the text) or, \
-        without a PDF, the sheet's text. Returns sheet_id and the page text that quotes must \
+        so its numbers can be used: best a url to the PDF (the server downloads it and \
+        extracts the text), else the PDF as base64, or without a PDF the sheet's text. Returns sheet_id and the page text that quotes must \
         match. Next: read the values off it and propose_component. Instant."
     )]
     async fn import_sheet(
@@ -866,21 +874,42 @@ impl Wirecraft {
         Parameters(p): Parameters<ImportSheet>,
     ) -> Result<Json<SheetOut>, String> {
         let lib = self.library()?;
-        let pdf = match &p.pdf_base64 {
-            Some(b) => {
-                use base64::Engine;
-                Some(
-                    base64::engine::general_purpose::STANDARD
-                        .decode(b.trim())
-                        .map_err(|e| format!("pdf_base64: {e}"))?,
-                )
-            }
-            None => None,
-        };
-        let sheet =
-            blocking(move || lib.import(&p.title, pdf.as_deref(), p.text.as_deref())).await?;
+        let given = [
+            p.url.is_some(),
+            p.pdf_base64.is_some(),
+            p.path.is_some(),
+            p.text.is_some(),
+        ];
+        if given.iter().filter(|g| **g).count() != 1 {
+            return Err("give exactly one of url, pdf_base64, path or text".into());
+        }
+        if p.path.is_some() {
+            self.files_allowed("import_sheet's path")?;
+        }
+        // a server that may read local files may also fetch from the local network
+        let anywhere = self.files;
+        let sheet = blocking(move || {
+            let pdf = match (&p.url, &p.pdf_base64, &p.path) {
+                (Some(url), _, _) => Some(components::fetch(url, anywhere)?),
+                (_, Some(b), _) => {
+                    use base64::Engine;
+                    Some(
+                        base64::engine::general_purpose::STANDARD
+                            .decode(b.trim())
+                            .map_err(|e| format!("pdf_base64: {e}"))?,
+                    )
+                }
+                (_, _, Some(path)) => Some(
+                    std::fs::read(path)
+                        .map_err(|e| design::path_error(std::path::Path::new(path), e))?,
+                ),
+                _ => None,
+            };
+            lib.import(&p.title, pdf.as_deref(), p.text.as_deref())
+        })
+        .await?;
         let shown = sheet.pages.len().min(components::PAGES_RETURNED);
-        let next = if !sheet.text_layer {
+        let next = if !sheet.text_layer() {
             "This sheet has no text layer (a scan). Read the values off the PDF yourself; \
              propose_component without quotes, and tell the user the part will be marked \
              UNVERIFIED wherever it is used."
@@ -898,7 +927,12 @@ impl Wirecraft {
             sheet_id: sheet.id().into(),
             title: sheet.title.clone(),
             origin: sheet.origin,
-            text_layer: sheet.text_layer,
+            text_layer: sheet.text_layer(),
+            scanned_pages: (1..)
+                .zip(&sheet.text_pages)
+                .filter(|(_, t)| !**t)
+                .map(|(n, _)| n)
+                .collect(),
             page_count: sheet.pages.len(),
             pages: sheet.pages[..shown].to_vec(),
             next,
@@ -1094,17 +1128,10 @@ impl Wirecraft {
         if !replay::replayable(&receipt.tool) {
             return Err(format!("receipts from {} cannot be replayed", receipt.tool));
         }
-        let (engine, lib) = (self.engine.clone(), self.library.clone());
-        blocking(move || {
-            Ok(replay::verify(
-                &engine,
-                lib.as_deref(),
-                engine_id.as_ref(),
-                &receipt,
-            ))
-        })
-        .await
-        .map(Json)
+        let engine = self.engine.clone();
+        blocking(move || Ok(replay::verify(&engine, engine_id.as_ref(), &receipt)))
+            .await
+            .map(Json)
     }
 
     #[tool(

@@ -120,8 +120,8 @@ pub struct Source {
     /// The sheet's title as given when it was imported.
     pub title: String,
     pub sheet_sha256: String,
-    /// Every number was found, verbatim, on the page of the sheet it was said to be on.
-    /// False for sheets without a text layer (scans), whose numbers were typed in.
+    /// Every number was found, verbatim, on the page of the maker's PDF it was said to be on.
+    /// False for scanned pages and for text a client supplied instead of a PDF.
     pub verified: bool,
     /// Pages the numbers came from.
     pub pages: Vec<u32>,
@@ -139,7 +139,7 @@ impl Source {
             if self.verified {
                 ""
             } else {
-                "; UNVERIFIED: typed in from a sheet with no text layer"
+                "; UNVERIFIED: numbers not checked against the maker's PDF"
             }
         )
     }

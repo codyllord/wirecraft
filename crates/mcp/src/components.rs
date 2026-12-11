@@ -43,13 +43,18 @@ pub struct Sheet {
     pub origin: Origin,
     /// One string per page.
     pub pages: Vec<String>,
-    /// False for scans: there is nothing to check quotes against.
-    pub text_layer: bool,
+    /// Per page: false for a scanned page, where there is nothing to check quotes against.
+    pub text_pages: Vec<bool>,
 }
 
 impl Sheet {
     pub fn id(&self) -> &str {
         &self.sha256[..16]
+    }
+
+    /// Any page has text to check against.
+    pub fn text_layer(&self) -> bool {
+        self.text_pages.iter().any(|t| *t)
     }
 }
 
@@ -62,62 +67,156 @@ pub fn extract_pdf(bytes: &[u8]) -> Result<Vec<String>, String> {
     if !bytes.starts_with(b"%PDF") {
         return Err("that is not a PDF (no %PDF header)".into());
     }
-    let dir = std::env::temp_dir().join(format!(
-        "wirecraft-sheet-{}-{}",
-        std::process::id(),
-        &sha256_hex(bytes)[..12]
-    ));
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let pdf = dir.join("sheet.pdf");
-    let result = (|| {
-        std::fs::write(&pdf, bytes).map_err(|e| e.to_string())?;
-        let tool = pdftotext();
-        let mut child = Command::new(&tool)
-            .args(["-layout", "-enc", "UTF-8"])
-            .arg(&pdf)
-            .arg("-")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| {
-                format!(
-                    "cannot run {} ({e}): install poppler-utils, or set WIRECRAFT_PDFTOTEXT",
-                    tool.display()
-                )
-            })?;
-        let started = Instant::now();
-        // read while waiting, or a big sheet fills the pipe and both sides stall
-        let mut stdout = child.stdout.take().ok_or("no pdftotext output")?;
-        let reader = std::thread::spawn(move || {
-            let mut out = Vec::new();
-            std::io::Read::read_to_end(&mut stdout, &mut out).map(|_| out)
-        });
-        let status = loop {
-            if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
-                break s;
-            }
-            if started.elapsed() > PDFTOTEXT_TIMEOUT {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("pdftotext took over {PDFTOTEXT_TIMEOUT:?}"));
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        };
-        let out = reader
-            .join()
-            .map_err(|_| "pdftotext reader failed")?
-            .map_err(|e| e.to_string())?;
-        if !status.success() {
-            let mut err = String::new();
-            if let Some(mut e) = child.stderr.take() {
-                let _ = std::io::Read::read_to_string(&mut e, &mut err);
-            }
-            return Err(format!("pdftotext failed ({status}): {}", err.trim()));
+    let tool = pdftotext();
+    // the PDF goes in on stdin: no temporary file to share, race for or be tricked into
+    let mut child = Command::new(&tool)
+        .args(["-layout", "-enc", "UTF-8", "fd://0", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        // poppler can print a warning per broken object: unread, that would fill the pipe
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| {
+            format!(
+                "cannot run {} ({e}): install poppler-utils, or set WIRECRAFT_PDFTOTEXT",
+                tool.display()
+            )
+        })?;
+    let mut stdin = child.stdin.take().ok_or("no pdftotext input")?;
+    let input = bytes.to_vec();
+    let writer = std::thread::spawn(move || std::io::Write::write_all(&mut stdin, &input));
+    let mut stdout = child.stdout.take().ok_or("no pdftotext output")?;
+    let reader = std::thread::spawn(move || {
+        let mut out = Vec::new();
+        std::io::Read::read_to_end(&mut stdout, &mut out).map(|_| out)
+    });
+    let started = Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
+            break s;
         }
-        Ok(pages_of(&String::from_utf8_lossy(&out)))
-    })();
-    let _ = std::fs::remove_dir_all(&dir);
-    result
+        if started.elapsed() > PDFTOTEXT_TIMEOUT {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("pdftotext took over {PDFTOTEXT_TIMEOUT:?}"));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    // a reader that stops early breaks the pipe; the exit status says whether that matters
+    let _ = writer.join();
+    let out = reader
+        .join()
+        .map_err(|_| "pdftotext reader failed")?
+        .map_err(|e| e.to_string())?;
+    if !status.success() {
+        return Err(format!("pdftotext could not read this PDF ({status})"));
+    }
+    Ok(pages_of(&String::from_utf8_lossy(&out)))
+}
+
+const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_REDIRECTS: usize = 5;
+
+/// Whether an address is on the public internet: not this machine, the LAN, link-local,
+/// carrier NAT or unspecified.
+fn is_public(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            !(v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || (a == 100 && (64..128).contains(&b))
+                || a == 0)
+        }
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => is_public(IpAddr::V4(v4)),
+            None => {
+                let first = v6.segments()[0];
+                !(v6.is_loopback()
+                    || v6.is_unspecified()
+                    || (first & 0xfe00) == 0xfc00
+                    || (first & 0xffc0) == 0xfe80)
+            }
+        },
+    }
+}
+
+/// Download a sheet. Unless `anywhere`, every hop (redirects included) must resolve to
+/// public addresses only, so a token holder cannot use the server to probe its own network.
+pub fn fetch(url: &str, anywhere: bool) -> Result<Vec<u8>, String> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .max_redirects(0)
+        .timeout_global(Some(FETCH_TIMEOUT))
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let mut at = url.trim().to_string();
+    for _ in 0..=MAX_REDIRECTS {
+        if !(at.starts_with("https://") || at.starts_with("http://")) {
+            return Err(format!("{at}: only http and https links"));
+        }
+        let uri: ureq::http::Uri = at.parse().map_err(|e| format!("{at}: {e}"))?;
+        let scheme = uri.scheme_str().unwrap_or("");
+        let host = uri.host().ok_or_else(|| format!("{at}: no host"))?;
+        if !anywhere {
+            let port = uri
+                .port_u16()
+                .unwrap_or(if scheme == "https" { 443 } else { 80 });
+            let addrs: Vec<std::net::SocketAddr> =
+                std::net::ToSocketAddrs::to_socket_addrs(&(host.trim_matches(['[', ']']), port))
+                    .map_err(|e| format!("{host}: {e}"))?
+                    .collect();
+            if addrs.is_empty() || addrs.iter().any(|a| !is_public(a.ip())) {
+                return Err(format!(
+                    "{host} is not on the public internet: this server fetches sheets only \
+                     from public sites (pass the PDF as pdf_base64 instead)"
+                ));
+            }
+        }
+        let mut response = agent
+            .get(&at)
+            .header("User-Agent", "wirecraft-mcp (datasheet import)")
+            .call()
+            .map_err(|e| format!("{at}: {e}"))?;
+        let status = response.status();
+        if status.is_redirection() {
+            let next = response
+                .headers()
+                .get("location")
+                .and_then(|l| l.to_str().ok())
+                .ok_or_else(|| format!("{at}: redirect without a location"))?;
+            // a relative location is relative to the current URL
+            at = if next.starts_with("http://") || next.starts_with("https://") {
+                next.to_string()
+            } else {
+                let base = format!(
+                    "{scheme}://{}",
+                    uri.authority().map_or(host, |a| a.as_str())
+                );
+                if next.starts_with('/') {
+                    format!("{base}{next}")
+                } else {
+                    let dir = uri.path().rsplit_once('/').map_or("", |(d, _)| d);
+                    format!("{base}{dir}/{next}")
+                }
+            };
+            continue;
+        }
+        if !status.is_success() {
+            return Err(format!("{at}: HTTP {status}"));
+        }
+        return response
+            .body_mut()
+            .with_config()
+            .limit(MAX_SHEET_BYTES as u64)
+            .read_to_vec()
+            .map_err(|e| format!("{at}: {e}"));
+    }
+    Err(format!("{url}: more than {MAX_REDIRECTS} redirects"))
 }
 
 /// Pages split on form feeds, as pdftotext writes them.
@@ -129,12 +228,16 @@ fn pages_of(text: &str) -> Vec<String> {
     pages
 }
 
-fn has_text(pages: &[String]) -> bool {
-    let chars: usize = pages
+/// Which pages have text. A PDF page with almost none is taken to be a scanned image.
+fn text_pages(pages: &[String], origin: Origin) -> Vec<bool> {
+    let least = match origin {
+        Origin::Pdf => TEXT_PER_PAGE,
+        Origin::Text => 1,
+    };
+    pages
         .iter()
-        .map(|p| p.chars().filter(|c| !c.is_whitespace()).count())
-        .sum();
-    chars >= TEXT_PER_PAGE * pages.len().max(1)
+        .map(|p| p.chars().filter(|c| !c.is_whitespace()).count() >= least)
+        .collect()
 }
 
 /// The same text with the differences between a PDF's text and a quote of it taken out:
@@ -279,7 +382,7 @@ impl Library {
             Origin::Text => pages_of(text.unwrap_or_default()),
         };
         let sheet = Sheet {
-            text_layer: has_text(&pages),
+            text_pages: text_pages(&pages, origin),
             sha256: sha256.clone(),
             title: title.into(),
             origin,
@@ -355,8 +458,9 @@ impl Library {
 
     /// Save as the next version of its name. Never overwrites.
     pub fn keep(&self, mut c: Component) -> Result<String, String> {
+        use std::io::Write;
         let base = c.name().to_string();
-        let version = self
+        let mut version = self
             .all()
             .iter()
             .filter(|o| split_version(o.name()).0.eq_ignore_ascii_case(&base))
@@ -364,20 +468,30 @@ impl Library {
             .max()
             .unwrap_or(0)
             + 1;
-        let name = format!("{base}@{version}");
-        c.set_name(name.clone());
         let dir = self.parts().join(c.kind());
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let path = dir.join(format!("{}@{version}.json", slug(&base)));
-        let json = serde_json::to_string_pretty(&c).map_err(|e| e.to_string())?;
-        use std::io::Write;
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .and_then(|mut f| f.write_all(json.as_bytes()))
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        Ok(name)
+        // two names can share a file name ("49:1" and "49/1"), and two saves can race: the
+        // file is created new, and a taken name moves on to the next version
+        for _ in 0..1000 {
+            let name = format!("{base}@{version}");
+            c.set_name(name.clone());
+            let path = dir.join(format!("{}@{version}.json", slug(&base)));
+            let json = serde_json::to_string_pretty(&c).map_err(|e| e.to_string())?;
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(mut f) => {
+                    f.write_all(json.as_bytes())
+                        .map_err(|e| format!("{}: {e}", path.display()))?;
+                    return Ok(name);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => version += 1,
+                Err(e) => return Err(format!("{}: {e}", path.display())),
+            }
+        }
+        Err(format!("no free version for {base}"))
     }
 }
 
@@ -418,7 +532,9 @@ impl FreqUnit {
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug)]
 #[serde(rename_all = "snake_case")]
 pub enum LossUnit {
+    #[serde(rename = "db_per_100ft")]
     DbPer100ft,
+    #[serde(rename = "db_per_100m")]
     DbPer100m,
 }
 
@@ -509,18 +625,21 @@ impl Checker<'_> {
     /// may print the same value (percent for a fraction).
     fn take(&mut self, field: &str, ev: &Ev, alternatives: &[f64]) -> f64 {
         let mut found = false;
+        let page = (ev.page as usize)
+            .checked_sub(1)
+            .filter(|&i| i < self.sheet.pages.len());
         if !ev.value.is_finite() {
             self.errors.push(format!("{field}: not a number"));
-        } else if self.sheet.text_layer {
-            let page = (ev.page as usize)
-                .checked_sub(1)
-                .and_then(|i| self.sheet.pages.get(i));
+        } else if page.is_none() {
+            self.errors.push(format!(
+                "{field}: page {} does not exist (the sheet has {})",
+                ev.page,
+                self.sheet.pages.len()
+            ));
+        } else if page.is_some_and(|i| self.sheet.text_pages[i]) {
+            let page = page.map(|i| &self.sheet.pages[i]);
             match (page, &ev.quote) {
-                (None, _) => self.errors.push(format!(
-                    "{field}: page {} does not exist (the sheet has {})",
-                    ev.page,
-                    self.sheet.pages.len()
-                )),
+                (None, _) => {}
                 (_, None) => self
                     .errors
                     .push(format!("{field}: needs a quote from page {}", ev.page)),
@@ -555,6 +674,46 @@ impl Checker<'_> {
             found,
         });
         ev.value
+    }
+
+    /// A table row: frequency and value must come from one quoted line, as two different
+    /// numbers in it, so a row cannot borrow its value from another row or from its own
+    /// frequency column.
+    fn row(&mut self, field: &str, freq: &Ev, value: &Ev, value_alternatives: &[f64]) {
+        let checkable = (freq.page as usize)
+            .checked_sub(1)
+            .and_then(|i| self.sheet.text_pages.get(i))
+            .copied()
+            .unwrap_or(false);
+        let (Some(qf), Some(qv)) = (&freq.quote, &value.quote) else {
+            return;
+        };
+        if !checkable {
+            return;
+        }
+        if freq.page != value.page || normalise(qf) != normalise(qv) {
+            self.errors.push(format!(
+                "{field}: quote the frequency and its value from the same line ({qf:?} vs {qv:?})"
+            ));
+            return;
+        }
+        let near = |n: f64, v: f64| (n - v).abs() <= 1e-9 * n.abs().max(1.0);
+        let nums = numbers(qf);
+        let fits = nums.iter().enumerate().any(|(i, a)| {
+            near(a.value, freq.value)
+                && nums.iter().enumerate().any(|(j, b)| {
+                    j != i
+                        && std::iter::once(1.0)
+                            .chain(value_alternatives.iter().copied())
+                            .any(|k| near(b.value, value.value * k))
+                })
+        });
+        if !fits {
+            self.errors.push(format!(
+                "{field}: the line {qf:?} must hold {} and {} as two separate numbers",
+                freq.value, value.value
+            ));
+        }
     }
 }
 
@@ -598,7 +757,11 @@ fn source(sheet: &Sheet, evidence: &[Evidence]) -> Source {
     Source {
         title: sheet.title.clone(),
         sheet_sha256: sheet.sha256.clone(),
-        verified: sheet.text_layer && evidence.iter().all(|e| e.found),
+        // only numbers found in the maker's own PDF count: client-supplied text is the
+        // client's word for it
+        verified: sheet.origin == Origin::Pdf
+            && !evidence.is_empty()
+            && evidence.iter().all(|e| e.found),
         pages,
     }
 }
@@ -627,6 +790,7 @@ fn check_coax(
     for (i, r) in c.loss.iter().enumerate() {
         let f = ck.take(&format!("loss[{i}].freq"), &r.freq, &[]) * c.freq_unit.to_mhz();
         let l = ck.take(&format!("loss[{i}].loss"), &r.loss, &[]) * per_100m;
+        ck.row(&format!("loss[{i}]"), &r.freq, &r.loss, &[]);
         rows.push([f, l]);
     }
     let rows = sorted("loss", rows, &mut ck.errors);
@@ -704,8 +868,12 @@ fn check_transformer(
     for (i, r) in t.loss.iter().enumerate() {
         let f = ck.take(&format!("loss[{i}].freq"), &r.freq, &[]) * t.freq_unit.to_mhz();
         let loss = match (&r.loss_db, &r.efficiency_pct) {
-            (Some(l), None) => ck.take(&format!("loss[{i}].loss_db"), l, &[]),
+            (Some(l), None) => {
+                ck.row(&format!("loss[{i}]"), &r.freq, l, &[]);
+                ck.take(&format!("loss[{i}].loss_db"), l, &[])
+            }
             (None, Some(e)) => {
+                ck.row(&format!("loss[{i}]"), &r.freq, e, &[]);
                 let eff = ck.take(&format!("loss[{i}].efficiency_pct"), e, &[]);
                 if !(eff > 0.0 && eff <= 100.0) {
                     ck.errors
@@ -782,17 +950,28 @@ pub fn review(sheet: &Sheet, p: &Proposal) -> (Review, Option<Component>) {
             ("none", (None, Vec::new()))
         }
     };
-    if !sheet.text_layer {
-        warnings.push(
-            "the sheet has no text layer (a scan): nothing could be checked against it, so \
-             the component will be marked UNVERIFIED wherever it is used"
-                .into(),
-        );
+    let mut scanned: Vec<u32> = ck
+        .evidence
+        .iter()
+        .map(|e| e.page)
+        .filter(|&pg| {
+            (pg as usize)
+                .checked_sub(1)
+                .and_then(|i| sheet.text_pages.get(i))
+                == Some(&false)
+        })
+        .collect();
+    scanned.dedup();
+    if !scanned.is_empty() {
+        warnings.push(format!(
+            "page(s) {scanned:?} have no text layer (scanned): their numbers could not be \
+             checked, so the component will be marked UNVERIFIED wherever it is used"
+        ));
     }
     if sheet.origin == Origin::Text {
         warnings.push(
-            "the sheet's text was supplied by the client, not pulled from a PDF here: quotes \
-             are checked against that text"
+            "the sheet's text was supplied by the client, not pulled from the maker's PDF \
+             here: the quotes match that text, but the component will be marked UNVERIFIED"
                 .into(),
         );
     }
@@ -815,6 +994,32 @@ pub fn review(sheet: &Sheet, p: &Proposal) -> (Review, Option<Component>) {
 
 /// The library's copy of a coax or transformer for a design, by name (latest version if no
 /// "@n" is given).
+/// Where build_design finds parts: the library, or, on a replay, the copies the recorded
+/// design carries, so a receipt never depends on the library afterwards.
+pub enum Parts<'a> {
+    Library(&'a Library),
+    Carried(&'a model::Components),
+}
+
+impl Parts<'_> {
+    pub fn coax(&self, name: &str) -> Result<Option<CoaxSpec>, String> {
+        match self {
+            Parts::Library(lib) => coax(lib, name),
+            Parts::Carried(c) => Ok(c.coax(name).cloned()),
+        }
+    }
+
+    pub fn transformer(&self, name: &str) -> Result<TransformerSpec, String> {
+        match self {
+            Parts::Library(lib) => transformer_named(lib, name),
+            Parts::Carried(c) => c
+                .transformer(name)
+                .cloned()
+                .ok_or_else(|| format!("the recorded design carries no transformer {name:?}")),
+        }
+    }
+}
+
 pub fn coax(lib: &Library, name: &str) -> Result<Option<CoaxSpec>, String> {
     Ok(match lib.find(name) {
         Some(Component::Coax(c)) => Some(c),
@@ -946,7 +1151,10 @@ pub mod tests {
         let sheet = lib
             .import("Example 9258X", Some(&pdf(&RG8X_SHEET)), None)
             .unwrap();
-        assert!(sheet.text_layer && sheet.origin == Origin::Pdf, "{sheet:?}");
+        assert!(
+            sheet.text_layer() && sheet.origin == Origin::Pdf,
+            "{sheet:?}"
+        );
         assert!(sheet.pages[0].contains("Velocity of propagation 82%"));
         let (r, c) = review(&sheet, &rg8x(&good_rows()));
         assert!(r.errors.is_empty() && r.verified, "{r:#?}");
@@ -983,6 +1191,18 @@ pub mod tests {
         rows[1] = (10.0, 0.9, "10 MHz: 0.9 dB");
         let (r, _) = review(&sheet, &rg8x(&rows));
         assert!(r.errors.iter().any(|e| e.contains("not on page")), "{r:#?}");
+        // a value borrowed from the frequency column, or from another row
+        rows = good_rows();
+        rows[1] = (10.0, 10.0, "10 0.9");
+        let (r, _) = review(&sheet, &rg8x(&rows));
+        assert!(
+            r.errors.iter().any(|e| e.contains("two separate numbers")),
+            "{r:#?}"
+        );
+        let mut p = rg8x(&good_rows());
+        p.coax.as_mut().unwrap().loss[2].loss = ev(3.1, "100 3.1");
+        let (r, _) = review(&sheet, &p);
+        assert!(r.errors.iter().any(|e| e.contains("same line")), "{r:#?}");
         // loss falling with frequency: a swapped column
         let mut rows = good_rows();
         rows[2] = (50.0, 0.3, "1 0.3");
@@ -1014,6 +1234,14 @@ pub mod tests {
             .warnings
             .iter()
             .any(|w| w.contains("supplied by the client")));
+        // client text is the client's word: never verified
+        let mut p = rg8x(&good_rows()[..2]);
+        let c = p.coax.as_mut().unwrap();
+        c.z0_ohm = ev(50.0, "50 Ohm");
+        c.velocity_factor = ev(0.82, "82%");
+        let (r, c) = review(&sheet, &p);
+        assert!(r.errors.is_empty() && !r.verified, "{r:#?}");
+        assert!(c.unwrap().source().cite().contains("UNVERIFIED"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1021,7 +1249,7 @@ pub mod tests {
     fn a_scan_is_saved_unverified_and_versions_count_up() {
         let (lib, dir) = lib();
         let sheet = lib.import("Scanned unun", Some(&pdf(&[])), None).unwrap();
-        assert!(!sheet.text_layer);
+        assert!(!sheet.text_layer());
         let unchecked = |v: f64| Ev {
             value: v,
             page: 1,
@@ -1059,12 +1287,42 @@ pub mod tests {
         // 90% efficient is 0.458 dB
         assert!((t.loss_db[0][1] - 0.4576).abs() < 1e-3);
         assert_eq!(lib.keep(c.clone()).unwrap(), "Scanned 49:1@1");
-        assert_eq!(lib.keep(c).unwrap(), "Scanned 49:1@2");
+        assert_eq!(lib.keep(c.clone()).unwrap(), "Scanned 49:1@2");
+        // another name with the same file name moves past the taken files
+        let mut other = c.clone();
+        other.set_name("Scanned 49/1".into());
+        assert_eq!(lib.keep(other).unwrap(), "Scanned 49/1@3");
         assert_eq!(lib.find("scanned 49:1").unwrap().name(), "Scanned 49:1@2");
         assert_eq!(lib.find("Scanned 49:1@1").unwrap().name(), "Scanned 49:1@1");
         assert!(transformer_named(&lib, "Scanned 49:1@3").is_err());
         assert!(coax(&lib, "Scanned 49:1").is_err());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_public_addresses_are_fetched() {
+        for ip in [
+            "127.0.0.1",
+            "192.168.68.77",
+            "10.0.0.1",
+            "100.64.1.1",
+            "169.254.1.1",
+            "::1",
+            "fd00::1",
+            "fe80::1",
+            "::ffff:192.168.1.1",
+            "0.0.0.0",
+        ] {
+            assert!(!is_public(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in ["93.184.215.14", "2606:4700::1111", "1.1.1.1"] {
+            assert!(is_public(ip.parse().unwrap()), "{ip}");
+        }
+        let e = fetch("http://127.0.0.1:9/x.pdf", false).unwrap_err();
+        assert!(e.contains("not on the public internet"), "{e}");
+        assert!(fetch("file:///etc/passwd", true)
+            .unwrap_err()
+            .contains("only http"));
     }
 
     #[test]

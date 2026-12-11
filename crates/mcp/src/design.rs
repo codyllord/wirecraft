@@ -386,6 +386,10 @@ impl Design {
         built.tuner = a.tuner;
         built.measured = a.measured;
         built.loads = a.loads.clone();
+        // parts from spec sheets, and the ratio and transformer they set
+        built.components = a.components.clone();
+        built.feed.transformer = a.feed.transformer.clone();
+        built.feed.impedance_ratio = a.feed.impedance_ratio;
         built
     }
 }
@@ -406,7 +410,7 @@ pub fn build_design(b: &BuildDesign) -> Result<Design, String> {
 /// `build_design`, taking coax and transformers from a component library as well.
 pub fn build_design_with(
     b: &BuildDesign,
-    lib: Option<&crate::components::Library>,
+    parts: Option<&crate::components::Parts>,
 ) -> Result<Design, String> {
     check_freq(b.freq_mhz)?;
     let kind = kind_of(&b.kind)?;
@@ -458,8 +462,8 @@ pub fn build_design_with(
         Some(f) => {
             let mut cable = f.cable.clone();
             if rf::cable(&cable).is_none() {
-                let spec = match lib {
-                    Some(lib) => crate::components::coax(lib, &cable)?,
+                let spec = match parts {
+                    Some(parts) => parts.coax(&cable)?,
                     None => None,
                 };
                 if let Some(spec) = spec {
@@ -484,8 +488,8 @@ pub fn build_design_with(
         if b.transformer_loss_db.is_some() {
             return Err("give transformer or transformer_loss_db, not both".into());
         }
-        let lib = lib.ok_or("this server has no component library")?;
-        let spec = crate::components::transformer_named(lib, name)?;
+        let parts = parts.ok_or("this server has no component library")?;
+        let spec = parts.transformer(name)?;
         if (spec.ratio - a.feed.impedance_ratio).abs() > 1e-9 {
             assumptions.push(format!(
                 "feed ratio {}:1 from {} (the template's is {}:1)",
