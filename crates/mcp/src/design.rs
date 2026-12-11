@@ -223,7 +223,7 @@ pub struct SoilPreset {
 
 #[derive(Serialize, JsonSchema)]
 pub struct CablePreset {
-    pub name: &'static str,
+    pub name: String,
     pub velocity_factor: f64,
     pub matched_loss_db_per_30m_at_7mhz: f64,
     pub matched_loss_db_per_30m_at_28mhz: f64,
@@ -253,7 +253,7 @@ pub fn list_presets() -> Presets {
         cables: rf::CABLES
             .iter()
             .map(|c| CablePreset {
-                name: c.name,
+                name: c.name.to_string(),
                 velocity_factor: c.velocity_factor,
                 matched_loss_db_per_30m_at_7mhz: round(c.matched_loss_db(30.0, 7.0), 2),
                 matched_loss_db_per_30m_at_28mhz: round(c.matched_loss_db(30.0, 28.0), 2),
@@ -352,6 +352,11 @@ pub struct BuildDesign {
     pub feedline: Option<FeedlineSpec>,
     /// Loss in the feed transformer (e.g. an EFHW's 49:1), dB. Left out, a guess is used.
     pub transformer_loss_db: Option<f64>,
+    /// A transformer, unun or balun from the component library (list_components), by name;
+    /// "name@n" for a version, else the latest. Its sheet's loss against frequency replaces
+    /// the guess, and its ratio sets the feed's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transformer: Option<String>,
     /// A matching network at the radio.
     pub tuner: Option<TunerSpec>,
     pub name: Option<String>,
@@ -381,6 +386,10 @@ impl Design {
         built.tuner = a.tuner;
         built.measured = a.measured;
         built.loads = a.loads.clone();
+        // parts from spec sheets, and the ratio and transformer they set
+        built.components = a.components.clone();
+        built.feed.transformer = a.feed.transformer.clone();
+        built.feed.impedance_ratio = a.feed.impedance_ratio;
         built
     }
 }
@@ -393,7 +402,16 @@ pub fn check_freq(freq_mhz: f64) -> Result<(), String> {
     }
 }
 
+#[cfg(test)]
 pub fn build_design(b: &BuildDesign) -> Result<Design, String> {
+    build_design_with(b, None)
+}
+
+/// `build_design`, taking coax and transformers from a component library as well.
+pub fn build_design_with(
+    b: &BuildDesign,
+    parts: Option<&crate::components::Parts>,
+) -> Result<Design, String> {
     check_freq(b.freq_mhz)?;
     let kind = kind_of(&b.kind)?;
     let mut t = Template::sized(kind, b.freq_mhz);
@@ -442,13 +460,50 @@ pub fn build_design(b: &BuildDesign) -> Result<Design, String> {
     a.feed.transformer_loss_db = b.transformer_loss_db;
     match &b.feedline {
         Some(f) => {
+            let mut cable = f.cable.clone();
+            if rf::cable(&cable).is_none() {
+                let spec = match parts {
+                    Some(parts) => parts.coax(&cable)?,
+                    None => None,
+                };
+                if let Some(spec) = spec {
+                    assumptions.push(format!(
+                        "coax {} from its manufacturer's sheet ({})",
+                        spec.name,
+                        spec.source.cite()
+                    ));
+                    cable = spec.name.clone();
+                    a.components.coax.push(spec);
+                }
+            }
             a.feedline = Some(model::Feedline {
-                cable: f.cable.clone(),
+                cable,
                 length_m: f.length_m,
             })
         }
         None => assumptions
             .push("no feedline: the power budget starts at the antenna feed (NOT given)".into()),
+    }
+    if let Some(name) = &b.transformer {
+        if b.transformer_loss_db.is_some() {
+            return Err("give transformer or transformer_loss_db, not both".into());
+        }
+        let parts = parts.ok_or("this server has no component library")?;
+        let spec = parts.transformer(name)?;
+        if (spec.ratio - a.feed.impedance_ratio).abs() > 1e-9 {
+            assumptions.push(format!(
+                "feed ratio {}:1 from {} (the template's is {}:1)",
+                spec.ratio, spec.name, a.feed.impedance_ratio
+            ));
+        }
+        assumptions.push(format!(
+            "transformer {} from its manufacturer's sheet ({})",
+            spec.name,
+            spec.source.cite()
+        ));
+        a.feed.impedance_ratio = spec.ratio;
+        a.feed.transformer = Some(spec.name.clone());
+        a.components.transformer.push(spec);
     }
     a.tuner = b.tuner.map(|k| {
         model::TunerSettings::new(match k {
@@ -1187,6 +1242,7 @@ mod tests {
             wire: None,
             feedline: None,
             transformer_loss_db: None,
+            transformer: None,
             tuner: None,
             name: None,
         }

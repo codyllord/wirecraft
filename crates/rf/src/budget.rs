@@ -51,7 +51,7 @@ pub struct Inputs {
     /// Transformer impedance ratio, 1 for none.
     pub ratio: f64,
     pub transformer_loss_db: f64,
-    pub coax: Option<(&'static Cable, f64)>,
+    pub coax: Option<(Cable, f64)>,
     /// Takes the place of the simulated impedance when given.
     pub measured: Option<(Complex64, End)>,
     pub shares: Shares,
@@ -83,7 +83,8 @@ pub struct Budget {
 }
 
 fn line_for(inputs: &Inputs) -> Option<Line> {
-    inputs.coax.map(|(cable, length_m)| {
+    inputs.coax.as_ref().map(|(cable, length_m)| {
+        let length_m = *length_m;
         let loss = cable.matched_loss_db(length_m, inputs.freq_mhz);
         Line::new(
             COAX_OHM,
@@ -120,7 +121,11 @@ pub fn budget(inputs: &Inputs) -> Result<Budget, String> {
     if !(inputs.power_w > 0.0 && inputs.ratio > 0.0 && inputs.transformer_loss_db >= 0.0) {
         return Err("power and ratio must be positive, losses not negative".into());
     }
-    if inputs.coax.is_some_and(|(_, l)| l < 0.0 || !l.is_finite()) {
+    if inputs
+        .coax
+        .as_ref()
+        .is_some_and(|(_, l)| *l < 0.0 || !l.is_finite())
+    {
         return Err("coax length cannot be negative".into());
     }
     let line = line_for(inputs);
@@ -158,8 +163,8 @@ pub fn budget(inputs: &Inputs) -> Result<Budget, String> {
         swr_at_antenna: swr(load, COAX_OHM),
         at_radio,
         swr_at_radio: swr(at_radio, COAX_OHM),
-        coax_matched_loss_db: inputs.coax.map_or(0.0, |(c, length)| {
-            c.matched_loss_db(length, inputs.freq_mhz)
+        coax_matched_loss_db: inputs.coax.as_ref().map_or(0.0, |(c, length)| {
+            c.matched_loss_db(*length, inputs.freq_mhz)
         }),
     })
 }
@@ -176,7 +181,7 @@ mod tests {
             antenna: Complex64::new(2450.0, 0.0),
             ratio: 49.0,
             transformer_loss_db: 1.0,
-            coax: Some((cable("RG-8X").unwrap(), 20.0)),
+            coax: Some((cable("RG-8X").unwrap().clone(), 20.0)),
             measured: None,
             shares: Shares {
                 conductors: 0.04,

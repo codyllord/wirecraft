@@ -362,15 +362,15 @@ const RULE: &str = "a number is grounded when a receipt's result or arguments ho
 const BANDS_M: [u32; 13] = [160, 80, 60, 40, 30, 20, 17, 15, 12, 10, 6, 2, 70];
 
 /// A number in prose: its text, value, decimals and where it sits.
-struct Num {
-    text: String,
-    value: f64,
-    decimals: i32,
-    start: usize,
-    end: usize,
+pub(crate) struct Num {
+    pub(crate) text: String,
+    pub(crate) value: f64,
+    pub(crate) decimals: i32,
+    pub(crate) start: usize,
+    pub(crate) end: usize,
 }
 
-fn numbers(text: &str) -> Vec<Num> {
+pub(crate) fn numbers(text: &str) -> Vec<Num> {
     let b = text.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;

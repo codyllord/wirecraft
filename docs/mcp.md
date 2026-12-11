@@ -1,7 +1,7 @@
 # Driving wirecraft from an agent (MCP) — design
 
 Status: M1 and M1.5 (pictures) built 2026-12-02 (`crates/mcp`). M2 (jobs) and the proof layer
-built 2026-12-10. Component spec sheets designed, not built. M3-M4 not started.
+built 2026-12-10. Component spec sheets built 2026-12-10. M3-M4 not started.
 
 Decided 2026-12-02: stdio transport now, streamable HTTP later; confirm threshold 5 s of
 estimated engine time; M1 before the end-fed fix.
@@ -189,7 +189,7 @@ These are wirecraft changes, independent of MCP, and the MCP is only as grounded
    new design (`new_design_id`). Designs now keep their template for this; loaded files
    cannot be optimised. Not done: `explore`, `compare`, multi-frequency goals (G3).
 2b. **Proof layer (done, 2026-12-10):** see "Proving answers" below.
-2c. **Component spec sheets (designed):** see below; waiting on Cody's decisions.
+2c. **Component spec sheets (done, 2026-12-10):** see below.
 3. **M3 site + goals:** G2 `fit_to_site`, `explore`, G3, G4.
 4. **M4 end-fed:** G1, validated against real measurements before `optimise` lifts its
    refusal.
@@ -255,7 +255,7 @@ Deployment note: the service on .77 runs with `ProtectHome=read-only`, so it nee
 ledger grows by a few KB per call (it holds designs and results); rotate it by renaming, and
 verify old files with `wirecraft-mcp verify OLDFILE`.
 
-## Component spec sheets (designed, not built)
+## Component spec sheets (built 2026-12-10)
 
 Goal: "use the Belden 9913F7 I actually bought" or "my unun is a Palomar 49:1, here is its
 sheet" and have every number that comes from that sheet be as traceable as an engine number.
@@ -300,17 +300,38 @@ cables become library entries with their existing datasheet citations); a freque
 transformer loss in `rf::budget`; `model::Antenna` gains embedded components; a `components`
 module in mcp with the store, checks and the three tools.
 
-**Decisions for Cody before building:**
+**Decided 2026-12-10 (Cody, the recommended options) and built:**
 
-- PDF text extraction on the server (pure-Rust crate, or `pdftotext` from poppler as a
-  runtime dependency, like nec2++), so quotes are checked against the document itself. The
-  alternative, the agent pasting the text, makes the check only as good as its transcription.
-  Recommended: server-side.
-- Scanned sheets (images, no text layer): refuse in v1, or allow manual entry marked
-  `unverified` everywhere it is used. Recommended: allow, marked.
-- First kinds: coax + transformer, since the EFHW's unun is the open question.
-- Where the library lives: the server's data dir on .77, shared by every client, with an
-  `export_component`/`import` path for the GUI.
+- Server-side extraction: `pdftotext -layout` (poppler-utils, or `$WIRECRAFT_PDFTOTEXT`), run
+  as a subprocess with a 30 s limit; not bundled in the release archive, so the tools say to
+  install it when it is missing. A sheet whose pages average under 40 non-blank characters is
+  taken as a scan. Client-supplied text (a web datasheet) is accepted, and every result that
+  uses it says the quotes were checked against text the client supplied.
+- Scans: accepted, quotes not required, the part's `source.verified` is false and every note
+  citing it says UNVERIFIED.
+- Kinds: coax (`model::CoaxSpec`) and transformer (`model::TransformerSpec`; loss or
+  efficiency rows, efficiency converted as -10 log10(eff)).
+- Library: `--library DIR` (default `$XDG_DATA_HOME/wirecraft/library`; on .77
+  `/var/lib/wirecraft-mcp/library`): `sheets/<sha256>.{pdf,json}` and
+  `components/<kind>/<name>@<n>.json`, written create-new. `get_component` exports one.
+  `Antenna.components` carries copies of the parts a design uses (`[[components.coax]]`,
+  `[[components.transformer]]` in the project file), and `feed.transformer` names one, so
+  projects open in the GUI and on servers without the library; the GUI keeps them and lists
+  sheet coax beside the built-ins.
+
+Tools: `import_sheet`, `read_sheet`, `propose_component`, `save_component` (single-use token,
+draft expires after an hour), `list_components`, `get_component`; `build_design` takes a
+library cable name in `feedline.cable` and a `transformer`, and its receipt pins the exact
+`name@n` so a replay does not drift to a later version (`wirecraft-mcp verify --library`).
+Quote matching: the quote must be on the cited page after collapsing white space and
+mapping typographic minus, ligatures and non-breaking spaces; the value must equal a number
+in the quote (velocity factor may be printed as a percent). Physics: coax Z0 10..1000 ohm
+(unusual values warned), VF in (0, 1], loss positive and rising with frequency (an error),
+and each row against a sqrt(f) + f fit through the others (over 30% off: a warning);
+transformer ratio >= 1 (1:49 is read as 49), loss 0..10 dB (over 3 warned), power positive.
+The rf budget uses sheet coax through `rf::Cable::from(&CoaxSpec)`, refuses non-50-ohm sheet
+coax as a feedline, interpolates transformer loss linearly, holds it flat outside the sheet
+(with a note), and requires the transformer's ratio to equal the feed's.
 
 ## Open questions
 

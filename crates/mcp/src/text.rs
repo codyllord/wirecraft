@@ -32,6 +32,12 @@ around it.
 11. Results carry provenance.receipt. When the user asks where a number came from, give the \
 receipt; verify_receipt replays it and shows it reproduces. Before giving a final answer \
 with numbers in it, pass the answer to audit_answer and fix every ungrounded number it lists.
+12. A part the user owns (coax, an unun or balun) can be used with its real numbers: \
+import_sheet its spec sheet, read the values off the page text, and propose_component with \
+each number's page and a verbatim quote of the line it is on. Never type in a number the \
+sheet does not show. Show the user the values with their quotes and the warnings, and \
+save_component only after they approve. Then build_design takes it by name (feedline.cable, \
+transformer). Parts from scanned sheets are UNVERIFIED: say so whenever you use one.
 
 Workflow and wording: the design_antenna prompt.";
 
@@ -59,7 +65,10 @@ are textbook values, not measurements of the user's site.
 - **Wires very near the ground** (well under 0.05 wavelength) are where NEC-2 ground \
 modelling is least trustworthy.
 - **Transformers and tuners are ideal ratios plus a fixed or Q-derived loss**, not models \
-of real cores. An unstated transformer loss is a 1 dB guess.
+of real cores. An unstated transformer loss is a 1 dB guess. A transformer from a spec \
+sheet uses the sheet's loss against frequency (straight lines between its points, held flat \
+beyond them), which is what the maker measured into a matched load, not into this antenna. \
+Sheet coax is matched-line loss, as for the built-in cables.
 - **Template dimensions are rules of thumb**, near resonance but not optimised.
 - **Optimisation varies template lengths only** (by up to 25%, one frequency at a time), \
 and judges gain towards azimuth 0 at the main lobe's takeoff angle. It refuses \

@@ -1,5 +1,6 @@
 //! Run a receipt again from what it recorded, nothing else.
 
+use crate::components::Parts;
 use crate::design::{self, BuildDesign, Cut};
 use crate::jobs::{self, JobKind, JobSpec};
 use crate::proof::{judge, EngineId, Receipt, Verdict};
@@ -56,7 +57,15 @@ pub fn rerun(engine: &Path, r: &Receipt) -> Result<Value, String> {
         "build_design" => {
             let b: BuildDesign =
                 serde_json::from_value(r.args.clone()).map_err(|e| e.to_string())?;
-            to_value(design::summary(&id(), &design::build_design(&b)?))
+            // parts come from the copies the recorded design carries, not the library
+            let parts = r
+                .design
+                .as_ref()
+                .map(|d| Parts::Carried(&d.antenna.components));
+            to_value(design::summary(
+                &id(),
+                &design::build_design_with(&b, parts.as_ref())?,
+            ))
         }
         "load_design" => {
             let d = design::design_from_text(

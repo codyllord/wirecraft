@@ -13,7 +13,7 @@ struct Session {
 
 impl Session {
     fn start() -> Self {
-        Self::start_with(&["--no-ledger"])
+        Self::start_with(&["--no-ledger", "--no-library"])
     }
 
     fn start_with(args: &[&str]) -> Self {
@@ -449,6 +449,194 @@ fn jobs_need_their_token_and_results_can_be_proved() {
     assert!(
         text.contains("optimise") && text.contains("sweep") && !text.contains("FAIL"),
         "{text}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A one-page PDF with these lines of text (as components::tests::pdf builds it).
+fn pdf(lines: &[&str]) -> Vec<u8> {
+    let mut content = String::from("BT /F1 10 Tf 40 780 Td 14 TL\n");
+    for l in lines {
+        content.push_str(&format!("({l}) Tj T*\n"));
+    }
+    content.push_str("ET");
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>".into(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+    ];
+    let mut out = String::from("%PDF-1.4\n");
+    let mut offsets = Vec::new();
+    for (i, o) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.push_str(&format!("{} 0 obj\n{o}\nendobj\n", i + 1));
+    }
+    let xref = out.len();
+    out.push_str(&format!(
+        "xref\n0 {}\n0000000000 65535 f \n",
+        objects.len() + 1
+    ));
+    for o in offsets {
+        out.push_str(&format!("{o:010} 00000 n \n"));
+    }
+    out.push_str(&format!(
+        "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+        objects.len() + 1
+    ));
+    out.into_bytes()
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for c in bytes.chunks(3) {
+        let n = (u32::from(c[0]) << 16)
+            | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*c.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            if i <= c.len() {
+                out.push(A[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn a_spec_sheet_becomes_a_part_a_design_uses() {
+    let dir = std::env::temp_dir().join(format!("wirecraft-parts-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (ledger, library) = (dir.join("receipts.jsonl"), dir.join("library"));
+    let args = [
+        "--ledger",
+        ledger.to_str().unwrap(),
+        "--library",
+        library.to_str().unwrap(),
+    ];
+    let mut s = Session::start_with(&args);
+    let sheet = pdf(&[
+        "Example Antennas EF-49 end-fed transformer",
+        "Impedance ratio 49:1   Power 100 W PEP",
+        "Band   MHz    Insertion loss dB",
+        "80m    3.5    0.25",
+        "40m    7.1    0.30",
+        "20m    14.2   0.45",
+        "10m    28.5   0.90",
+    ]);
+    let imported = s
+        .tool(
+            "import_sheet",
+            json!({"title": "Example EF-49 sheet", "pdf_base64": base64(&sheet)}),
+        )
+        .unwrap();
+    assert_eq!(imported["text_layer"], true, "{imported}");
+    let id = imported["sheet_id"].as_str().unwrap().to_string();
+    let ev = |v: f64, q: &str| json!({"value": v, "page": 1, "quote": q});
+    let row = |f: f64, l: f64, q: &str| json!({"freq": ev(f, q), "loss_db": ev(l, q)});
+    let mut proposal = json!({
+        "sheet_id": id,
+        "name": "Example EF-49",
+        "transformer": {
+            "ratio": ev(49.0, "Impedance ratio 49:1"),
+            "max_power_w": ev(100.0, "Power 100 W PEP"),
+            "loss": [
+                row(3.5, 0.25, "80m 3.5 0.25"),
+                row(7.1, 0.30, "40m 7.1 0.30"),
+                row(14.2, 0.45, "20m 14.2 0.45"),
+                row(28.5, 0.90, "10m 28.5 0.90"),
+            ]
+        }
+    });
+    // a misread value is refused with no draft
+    proposal["transformer"]["loss"][1] = row(7.1, 0.03, "40m 7.1 0.30");
+    let refused = s.tool("propose_component", proposal.clone()).unwrap();
+    assert!(refused["draft_id"].is_null(), "{refused}");
+    assert!(refused["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e.as_str().unwrap().contains("0.03 is not in")));
+    proposal["transformer"]["loss"][1] = row(7.1, 0.30, "40m 7.1 0.30");
+    let draft = s.tool("propose_component", proposal).unwrap();
+    assert_eq!(draft["verified"], true, "{draft}");
+    let draft_id = draft["draft_id"].as_str().unwrap();
+    let e = s
+        .tool(
+            "save_component",
+            json!({"draft_id": draft_id, "confirm": "nope"}),
+        )
+        .unwrap_err();
+    assert!(e.contains("refused"), "{e}");
+    let saved = s
+        .tool(
+            "save_component",
+            json!({"draft_id": draft_id, "confirm": draft["confirm"]}),
+        )
+        .unwrap();
+    assert_eq!(saved["name"], "Example EF-49@1");
+
+    // a design that uses it: the sheet's loss, cited, and no guess
+    let built = s
+        .tool(
+            "build_design",
+            json!({"kind": "efhw", "freq_mhz": 7.1, "transformer": "example ef-49",
+                   "feedline": {"cable": "RG-8X", "length_m": 15}}),
+        )
+        .unwrap();
+    let design = built["design_id"].as_str().unwrap().to_string();
+    let all = built["assumptions"].to_string();
+    assert!(
+        all.contains("Example EF-49@1 from its manufacturer's sheet"),
+        "{all}"
+    );
+    let analysed = s
+        .tool("analyze", json!({"design_id": design, "freqs_mhz": [7.1]}))
+        .unwrap();
+    let notes = analysed["results"][0]["budget"]["notes"].to_string();
+    assert!(
+        notes.contains("transformer loss 0.30 dB from Example EF-49@1"),
+        "{notes}"
+    );
+    assert!(!notes.contains("guess"), "{notes}");
+    // the project file carries the part, so it loads on a server without the library
+    let text = s
+        .tool(
+            "export_design",
+            json!({"design_id": design, "format": "toml"}),
+        )
+        .unwrap()["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(text.contains("[[components.transformer]]"), "{text}");
+    drop(s);
+    let mut bare = Session::start();
+    let back = bare.tool("load_design", json!({"text": text})).unwrap();
+    let again = bare
+        .tool(
+            "analyze",
+            json!({"design_id": back["design_id"], "freqs_mhz": [7.1]}),
+        )
+        .unwrap();
+    assert_eq!(
+        again["results"][0]["budget"]["notes"],
+        analysed["results"][0]["budget"]["notes"]
+    );
+    drop(bare);
+    // and every receipt replays, the build with its part included, without the library
+    std::fs::remove_dir_all(&library).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_wirecraft-mcp"))
+        .args(["verify", ledger.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let report = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && report.contains("build_design"),
+        "{report}"
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }

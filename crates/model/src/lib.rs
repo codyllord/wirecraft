@@ -82,6 +82,113 @@ pub struct Antenna {
     /// A real-world impedance reading to use instead of the simulated one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub measured: Option<Measured>,
+    /// Parts from manufacturer sheets that `feedline` and `feed` name, copied in whole so the
+    /// file opens anywhere, without the library they came from.
+    #[serde(default, skip_serializing_if = "Components::is_empty")]
+    pub components: Components,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Components {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub coax: Vec<CoaxSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub transformer: Vec<TransformerSpec>,
+}
+
+impl Components {
+    pub fn is_empty(&self) -> bool {
+        self.coax.is_empty() && self.transformer.is_empty()
+    }
+
+    pub fn coax(&self, name: &str) -> Option<&CoaxSpec> {
+        self.coax.iter().find(|c| c.name.eq_ignore_ascii_case(name))
+    }
+
+    pub fn transformer(&self, name: &str) -> Option<&TransformerSpec> {
+        self.transformer
+            .iter()
+            .find(|t| t.name.eq_ignore_ascii_case(name))
+    }
+}
+
+/// Where a component's numbers came from.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Source {
+    /// The sheet's title as given when it was imported.
+    pub title: String,
+    pub sheet_sha256: String,
+    /// Every number was found, verbatim, on the page of the maker's PDF it was said to be on.
+    /// False for scanned pages and for text a client supplied instead of a PDF.
+    pub verified: bool,
+    /// Pages the numbers came from.
+    pub pages: Vec<u32>,
+}
+
+impl Source {
+    /// A short citation for notes on results.
+    pub fn cite(&self) -> String {
+        let pages: Vec<String> = self.pages.iter().map(u32::to_string).collect();
+        format!(
+            "{}, sheet {}, p. {}{}",
+            self.title,
+            &self.sheet_sha256[..self.sheet_sha256.len().min(12)],
+            pages.join(", "),
+            if self.verified {
+                ""
+            } else {
+                "; UNVERIFIED: numbers not checked against the maker's PDF"
+            }
+        )
+    }
+}
+
+/// Coax from a manufacturer's sheet.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoaxSpec {
+    /// Name with its library version, e.g. "Belden 9913F7@1".
+    pub name: String,
+    pub z0_ohm: f64,
+    pub velocity_factor: f64,
+    /// Matched-line loss: (MHz, dB per 100 m), rising frequency.
+    pub loss_db_per_100m: Vec<[f64; 2]>,
+    pub source: Source,
+}
+
+/// A transformer, unun or balun from a manufacturer's sheet.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TransformerSpec {
+    /// Name with its library version, e.g. "Palomar 49:1@1".
+    pub name: String,
+    /// Impedance ratio, e.g. 49 for a 49:1.
+    pub ratio: f64,
+    /// Insertion loss: (MHz, dB), rising frequency.
+    pub loss_db: Vec<[f64; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_power_w: Option<f64>,
+    pub source: Source,
+}
+
+impl TransformerSpec {
+    /// Straight lines between the sheet's points, flat beyond them. The bool is true when
+    /// `freq_mhz` is outside what the sheet covers.
+    pub fn loss_at(&self, freq_mhz: f64) -> (f64, bool) {
+        let t = &self.loss_db;
+        let (first, last) = (t[0], t[t.len() - 1]);
+        if freq_mhz <= first[0] {
+            return (first[1], freq_mhz < first[0]);
+        }
+        if freq_mhz >= last[0] {
+            return (last[1], freq_mhz > last[0]);
+        }
+        let i = t.partition_point(|p| p[0] < freq_mhz).max(1);
+        let ([f0, l0], [f1, l1]) = (t[i - 1], t[i]);
+        (l0 + (l1 - l0) * (freq_mhz - f0) / (f1 - f0), false)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
@@ -141,6 +248,10 @@ pub struct Feed {
     /// Loss in that transformer. Left out, a guess is used when the ratio is not 1.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transformer_loss_db: Option<f64>,
+    /// A transformer from `components`, by name: its sheet's loss replaces
+    /// `transformer_loss_db`, and its ratio must be `impedance_ratio`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transformer: Option<String>,
 }
 
 impl Feed {
