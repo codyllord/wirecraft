@@ -21,9 +21,12 @@ jobs:
         run: |
           want="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
           [ "$want" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME but Cargo.toml says $want"; exit 1; }
-      - name: Install cmake (Linux)
+      - name: Install cmake and pdftotext (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y cmake g++
+        run: sudo apt-get update && sudo apt-get install -y cmake g++ poppler-utils
+      - name: Install pdftotext (macOS)
+        if: runner.os == 'macOS'
+        run: brew install poppler
       - uses: dtolnay/rust-toolchain@stable
       - run: scripts/build-necpp.sh
       - run: cargo test --workspace --release
