@@ -744,7 +744,14 @@ fn on_grid(v: f64) -> bool {
 }
 
 impl Elevations {
-    fn check(&self) -> Result<(), String> {
+    fn check(&self, grounded: bool) -> Result<(), String> {
+        if grounded && self.elevations_deg.iter().any(|&e| e < 2.5) {
+            return Err(
+                "elevation 0: over ground the horizon is a null (the engine gives -999 dBi); \
+                 the lowest useful sample is 5 degrees"
+                    .into(),
+            );
+        }
         if self.elevations_deg.len() > 19 {
             return Err("at most 19 elevations".into());
         }
@@ -993,7 +1000,7 @@ pub fn analyze(
     angles: &Elevations,
 ) -> Result<Analysis, String> {
     check_freqs(freqs)?;
-    angles.check()?;
+    angles.check(d.antenna.is_grounded())?;
     let power_w = power_w.unwrap_or(DEFAULT_POWER_W);
     if !(power_w.is_finite() && power_w > 0.0) {
         return Err("power must be a positive number of watts".into());
@@ -1482,6 +1489,14 @@ mod tests {
             elevations_deg: vec![12.0],
             azimuth_deg: None,
         };
+        let horizon = Elevations {
+            elevations_deg: vec![0.0, 10.0],
+            azimuth_deg: None,
+        };
+        let Err(e) = analyze(&engine, "d1", &d, &[14.1], None, &horizon) else {
+            panic!("the ground null at 0 degrees was accepted");
+        };
+        assert!(e.contains("null"), "{e}");
         let Err(e) = analyze(&engine, "d1", &d, &[14.1], None, &off) else {
             panic!("12 degrees was accepted");
         };

@@ -24,7 +24,15 @@ use std::path::{Path, PathBuf};
 /// Receipts kept in memory for audits; the ledger file keeps all of them.
 const KEEP: usize = 2000;
 /// Fields that differ between two runs of the same thing and so are left out of the hash.
-const VOLATILE: [&str; 4] = ["engine_seconds", "provenance", "new_design_id", "elapsed_s"];
+/// Top-level fields a replay need not reproduce: timings, ids, and `advice`, text derived
+/// wholly from the compared fields (and added after some receipts were made).
+const VOLATILE: [&str; 5] = [
+    "engine_seconds",
+    "provenance",
+    "new_design_id",
+    "elapsed_s",
+    "advice",
+];
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)

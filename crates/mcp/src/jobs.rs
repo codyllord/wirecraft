@@ -468,7 +468,7 @@ pub struct OptimiseOut {
     pub pattern_reliable: bool,
     /// What to tell the user about the result, e.g. a dimension stopped at its limit.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub notes: Vec<String>,
+    pub advice: Vec<String>,
     pub source: String,
 }
 
@@ -530,7 +530,7 @@ pub fn optimise(
         })
         .collect();
     // a dimension at the edge of its range means the goal wanted more than was allowed
-    let notes: Vec<String> = changes
+    let advice: Vec<String> = changes
         .iter()
         .filter(|c| {
             let edge = |k: f64| (c.to_m - c.from_m * k).abs() <= 1e-3 * c.from_m.abs().max(1e-3);
@@ -585,7 +585,7 @@ pub fn optimise(
             settled: outcome.settled,
             impedance_reliable: check.impedance_ok(),
             pattern_reliable: check.pattern_ok(),
-            notes,
+            advice,
             source: format!(
                 "{}; Nelder-Mead search over template dimensions (wirecraft opt)",
                 design::engine_name(engine)

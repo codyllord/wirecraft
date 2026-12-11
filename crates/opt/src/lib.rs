@@ -226,6 +226,17 @@ pub fn optimise(
     let first = build(&p.start);
     // one mesh throughout, since re-meshing as lengths change would put steps in the cost; the
     // finer one, so the figures agree with the results panel
+    if let Some(t) = p
+        .goals
+        .takeoff
+        .filter(|t| first.is_grounded() && t.low_deg < 5.0)
+    {
+        return Err(format!(
+            "takeoff band {}-{} degrees: over ground the horizon (0 degrees) is a null the \
+             engine gives as -999 dBi; start the band at 5",
+            t.low_deg, t.high_deg
+        ));
+    }
     let mesh = Mesh::new(&first, p.freq_mhz).refined();
     let reference = first.feed.reference_ohm();
     let start_result = solve(p, &first, &mesh).map_err(|e| e.to_string())?;
@@ -377,6 +388,25 @@ mod tests {
         assert!(after > before + 0.5, "{before} -> {after}");
         let mut raised = out.template;
         assert!(*raised.lengths_mut()[height].1 > 6.0);
+    }
+
+    #[test]
+    fn the_ground_null_is_not_in_a_band() {
+        let engine = nec::default_engine();
+        let problem = Problem {
+            engine: &engine,
+            start: Template::sized(Kind::Dipole, 14.1),
+            variables: vec![0],
+            goals: Goals {
+                takeoff: Some(Takeoff::new(0.0, 20.0).unwrap()),
+                ..Goals::default()
+            },
+            freq_mhz: 14.1,
+        };
+        let e = optimise(&problem, |t| t.build(ground(), None), |_, _| true)
+            .err()
+            .unwrap();
+        assert!(e.contains("start the band at 5"), "{e}");
     }
 
     #[test]
