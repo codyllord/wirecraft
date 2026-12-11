@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Takeoff angles: `analyze` reports gain at chosen elevations (`elevations_deg`, best over
+  azimuth and towards `azimuth_deg`), each checked on two meshes
+- Optimiser goal "gain between two elevations" (mean gain across the band, e.g. 10-20° for
+  DX or 60-90° for NVIS), in the app and as the `takeoff` goal of optimise jobs
+- Optimise jobs say when a dimension stopped at its 25% limit
+
 ## 0.2.1 (2026-12-10)
 
 - Coax of any impedance: a sheet cable is modelled as a line of its rated Z0 (53.5 ohm

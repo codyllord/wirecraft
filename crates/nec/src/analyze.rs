@@ -9,7 +9,7 @@ use std::path::Path;
 const STEP_DEG: u32 = 5;
 /// Changes beyond these, when the mesh is made twice as fine, mean "not converged".
 pub const MAX_IMPEDANCE_CHANGE: f64 = 0.05;
-const MAX_GAIN_CHANGE_DB: f64 = 0.2;
+pub const MAX_GAIN_CHANGE_DB: f64 = 0.2;
 const MAX_EFFICIENCY_CHANGE: f64 = 0.02;
 
 /// Deck, run and parse in one step.

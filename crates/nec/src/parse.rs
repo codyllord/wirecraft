@@ -122,6 +122,31 @@ impl FreqResult {
         cut
     }
 
+    /// Gain at `elevation_deg` above the horizon towards `azimuth_deg`, if the pattern has a
+    /// sample there (the grid is every 5 degrees; nothing is interpolated).
+    pub fn gain_at(&self, elevation_deg: f64, azimuth_deg: f64) -> Option<f64> {
+        let theta = 90.0 - elevation_deg;
+        let phi = azimuth_deg.rem_euclid(360.0);
+        self.pattern
+            .iter()
+            .find(|p| {
+                let d = (p.phi_deg.rem_euclid(360.0) - phi).abs();
+                (p.theta_deg - theta).abs() < 0.01 && d.min(360.0 - d) < 0.01
+            })
+            .map(|p| p.gain_dbi)
+    }
+
+    /// The strongest direction at `elevation_deg` above the horizon, as (azimuth, dBi), if
+    /// the pattern has samples there. Ties go to the smallest azimuth.
+    pub fn best_at_elevation(&self, elevation_deg: f64) -> Option<(f64, f64)> {
+        let ring = self.azimuth_cut(90.0 - elevation_deg);
+        let max = ring.iter().map(|s| s.1).max_by(f64::total_cmp)?;
+        ring.into_iter()
+            .filter(|s| s.1 >= max - TIE_DB)
+            .map(|(phi, _)| (phi.rem_euclid(360.0), max))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+    }
+
     /// Strongest direction. Patterns often have whole circles of equal maxima (a dipole in
     /// free space); of those, the one nearest the horizon is the useful answer.
     pub fn peak(&self) -> Option<PatternPoint> {
@@ -312,6 +337,16 @@ mod tests {
         assert!(r[1].currents[0].magnitude_a < 0.2 * middle);
         let fraction = r[1].far_field_fraction().unwrap();
         assert!((0.5..0.9).contains(&fraction), "{fraction}");
+        // every sample can be read back by elevation and azimuth, and nothing between them
+        for p in &r[1].pattern {
+            let elevation = 90.0 - p.theta_deg;
+            assert_eq!(r[1].gain_at(elevation, p.phi_deg), Some(p.gain_dbi));
+            assert_eq!(r[1].gain_at(elevation, p.phi_deg + 360.0), Some(p.gain_dbi));
+            let (_, best) = r[1].best_at_elevation(elevation).unwrap();
+            assert!(best >= p.gain_dbi);
+        }
+        assert_eq!(r[1].gain_at(12.5, 0.0), None);
+        assert_eq!(r[1].best_at_elevation(12.5), None);
     }
 
     #[test]

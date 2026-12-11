@@ -3,7 +3,7 @@
 use crate::app::{App, Source};
 use egui::Ui;
 use model::{Antenna, Template};
-use opt::{Goals, Metrics, Outcome, Problem};
+use opt::{Goals, Metrics, Outcome, Problem, Takeoff};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
@@ -21,9 +21,11 @@ struct Running {
     basis: String,
 }
 
-#[derive(Default)]
 pub struct Optimiser {
     goals: Goals,
+    /// The takeoff band, kept while its goal is off; degrees above the horizon.
+    band: (f64, f64),
+    use_band: bool,
     /// Which lengths may change, by index; refilled when the template kind changes.
     vary: Vec<bool>,
     kind: Option<model::Kind>,
@@ -31,6 +33,22 @@ pub struct Optimiser {
     /// The result and what it was worked out from.
     found: Option<(String, Outcome)>,
     error: String,
+}
+
+impl Default for Optimiser {
+    fn default() -> Self {
+        Optimiser {
+            goals: Goals::default(),
+            // DX
+            band: (10.0, 20.0),
+            use_band: false,
+            vary: Vec::new(),
+            kind: None,
+            running: None,
+            found: None,
+            error: String::new(),
+        }
+    }
 }
 
 /// Everything the result depends on, to tell when it is out of date.
@@ -119,6 +137,33 @@ impl Optimiser {
         ui.checkbox(&mut self.goals.swr, "Low SWR");
         ui.checkbox(&mut self.goals.gain, "Gain towards azimuth 0°");
         ui.checkbox(&mut self.goals.front_to_back, "Front to back");
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.use_band, "Gain between");
+            ui.add(
+                egui::DragValue::new(&mut self.band.0)
+                    .range(0.0..=90.0)
+                    .speed(1.0)
+                    .suffix("°"),
+            );
+            ui.label("and");
+            ui.add(
+                egui::DragValue::new(&mut self.band.1)
+                    .range(0.0..=90.0)
+                    .speed(1.0)
+                    .suffix("°"),
+            );
+        })
+        .response
+        .on_hover_text("Average gain across these elevations: 5-20° for DX, 60-90° for NVIS");
+        self.goals.takeoff = None;
+        if self.use_band {
+            match Takeoff::new(self.band.0, self.band.1) {
+                Ok(t) => self.goals.takeoff = Some(t),
+                Err(e) => {
+                    ui.colored_label(ui.visuals().warn_fg_color, e);
+                }
+            }
+        }
         ui.weak("SWR is never allowed past 3, or where it started.");
         ui.label("May change, up to 25% either way");
         for ((label, _), vary) in template.lengths_mut().into_iter().zip(&mut self.vary) {
@@ -128,8 +173,11 @@ impl Optimiser {
 }
 
 fn describe(ui: &mut Ui, label: &str, m: &Metrics) {
+    let band = m.takeoff_dbi.map_or(String::new(), |g| {
+        format!("\n  {g:+.2} dBi across the band")
+    });
     ui.monospace(format!(
-        "{label}\n  SWR {:.2}, X {:+.0} Ω\n  {:+.2} dBi, F/B {:.1} dB",
+        "{label}\n  SWR {:.2}, X {:+.0} Ω\n  {:+.2} dBi, F/B {:.1} dB{band}",
         m.swr, m.x_ohm, m.gain_dbi, m.front_to_back_db
     ));
 }
@@ -144,6 +192,12 @@ fn offer(ui: &mut Ui, found: &mut Option<(String, Outcome)>, basis: &str) -> Opt
         "{} trials; gain judged at {:.0}° elevation",
         outcome.trials, outcome.elevation_deg
     ));
+    if outcome.after.takeoff_dbi.is_some() {
+        ui.weak(format!(
+            "Band judged towards azimuth {:.0}°, the starting design's strongest direction",
+            outcome.azimuth_deg
+        ));
+    }
     if !outcome.settled {
         ui.weak("Stopped before settling: this is the best seen.");
     }

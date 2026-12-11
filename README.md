@@ -18,7 +18,8 @@ Features:
 - SWR sweep, Smith chart, polar plots, 3D pattern surface and current distribution
 - Real, perfect or free-space ground
 - Coax library, baluns/ununs, L/pi/T tuner networks, loading coils and traps with Q
-- Optimiser for resonance, SWR, gain or front-to-back, with an A/B overlay
+- Optimiser for resonance, SWR, gain, front-to-back or gain at chosen takeoff angles, with an
+  A/B overlay
 - NEC deck (`.nec`) import and export
 - Every result solved twice on two meshes, flagged when it has not converged
 

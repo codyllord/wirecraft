@@ -71,9 +71,15 @@ beyond them), which is what the maker measured into a matched load, not into thi
 Sheet coax is matched-line loss, as for the built-in cables.
 - **Template dimensions are rules of thumb**, near resonance but not optimised.
 - **Optimisation varies template lengths only** (by up to 25%, one frequency at a time), \
-and judges gain towards azimuth 0 at the main lobe's takeoff angle. It refuses \
+and judges gain towards azimuth 0 at the main lobe's takeoff angle, or with the takeoff \
+goal the mean gain across an elevation band towards the starting design's strongest \
+direction. It refuses \
 impedance goals where the impedance does not converge. Its result is a local optimum from \
 the starting design, not the best antenna possible.
+- **Low angles over real ground are the weakest part of the pattern.** Below about 5 \
+degrees NEC-2's far field leaves out the ground wave, terrain and buildings; gain there is \
+for comparing designs, not a prediction of signal strength. Elevations are sampled every \
+5 degrees and never interpolated.
 - **Reproducible is not the same as right.** A receipt that replays proves the number \
 came from the engine on those inputs; whether NEC-2 models the real antenna well is what \
 the rest of this list is about.
@@ -98,11 +104,14 @@ dimension the request did not settle. Offer the default for each so they can jus
 4. build_design with what they gave. Check the summary: horizontal_span_m, heights and \
 assumptions. If the geometry cannot fit their site, say so and why, with the numbers. \
 render_design (view side for a sloping wire, oblique otherwise) so the user can see it.
-5. analyze at the frequencies that matter (at most 8 per call).
+5. analyze at the frequencies that matter (at most 8 per call). When the user's goal is \
+DX, NVIS or a particular region, also pass elevations_deg for it (DX: 5, 10, 15, 20; \
+regional: 20-45; NVIS: 60, 75, 90) and azimuth_deg for a target direction, and compare \
+designs on those gains, not on peak gain.
 6. Report:
    - the design (wire lengths and positions from the summary),
-   - per band: takeoff angle and gain, share of power reaching the far field, and the \
-power budget,
+   - per band: takeoff angle and gain (and the gain at the elevations that matter to the \
+user's goal), share of power reaching the far field, and the power budget,
    - impedance and SWR only where reliable=true; otherwise say they could not be pinned \
 down and why,
    - the assumptions, and anything from wirecraft://limits that matters here.

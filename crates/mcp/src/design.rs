@@ -708,6 +708,105 @@ pub struct Peak {
     pub azimuth_deg: f64,
 }
 
+/// Gain at one elevation, read off the engine's 5 degree samples (nothing interpolated).
+#[derive(Serialize, JsonSchema)]
+pub struct AtElevation {
+    /// Degrees above the horizon.
+    pub elevation_deg: f64,
+    /// The strongest direction at this elevation.
+    pub best_dbi: f64,
+    /// Degrees from +x towards +y. Of equal maxima, the smallest azimuth.
+    pub best_azimuth_deg: f64,
+    /// Towards the azimuth asked for, if one was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub towards_dbi: Option<f64>,
+    /// Both figures moved at most 0.2 dB when the mesh was made twice as fine.
+    pub reliable: bool,
+}
+
+/// Which elevations analyze reports gain at, and towards which azimuth.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Default)]
+pub struct Elevations {
+    /// Degrees above the horizon, multiples of 5 from 0 to 90, at most 19: e.g. [5, 10, 15,
+    /// 20] for DX, [60, 75, 90] for NVIS.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub elevations_deg: Vec<f64>,
+    /// Also report gain towards this azimuth (degrees from +x towards +y, a multiple of 5),
+    /// e.g. the direction of a target region.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub azimuth_deg: Option<f64>,
+}
+
+const ANGLE_STEP_DEG: f64 = 5.0;
+
+fn on_grid(v: f64) -> bool {
+    v.is_finite() && (v / ANGLE_STEP_DEG - (v / ANGLE_STEP_DEG).round()).abs() < 1e-9
+}
+
+impl Elevations {
+    fn check(&self, grounded: bool) -> Result<(), String> {
+        if grounded && self.elevations_deg.iter().any(|&e| e < 2.5) {
+            return Err(
+                "elevation 0: over ground the horizon is a null (the engine gives -999 dBi); \
+                 the lowest useful sample is 5 degrees"
+                    .into(),
+            );
+        }
+        if self.elevations_deg.len() > 19 {
+            return Err("at most 19 elevations".into());
+        }
+        if let Some(e) = self
+            .elevations_deg
+            .iter()
+            .find(|&&e| !(on_grid(e) && (0.0..=90.0).contains(&e)))
+        {
+            return Err(format!(
+                "elevation {e}: the engine samples every 5 degrees from 0 to 90, so give \
+                 multiples of 5 (nothing is interpolated)"
+            ));
+        }
+        if let Some(az) = self.azimuth_deg {
+            if self.elevations_deg.is_empty() {
+                return Err("azimuth_deg needs elevations_deg".into());
+            }
+            if !on_grid(az) {
+                return Err(format!("azimuth {az}: give a multiple of 5 degrees"));
+            }
+        }
+        Ok(())
+    }
+
+    fn read(&self, c: &nec::Convergence) -> Option<Vec<AtElevation>> {
+        if self.elevations_deg.is_empty() {
+            return None;
+        }
+        let close = |a: Option<f64>, b: Option<f64>| match (a, b) {
+            (Some(a), Some(b)) => (a - b).abs() <= nec::MAX_GAIN_CHANGE_DB,
+            _ => false,
+        };
+        Some(
+            self.elevations_deg
+                .iter()
+                .filter_map(|&e| {
+                    let (az, best) = c.fine.best_at_elevation(e)?;
+                    let coarse_best = c.coarse.best_at_elevation(e).map(|b| b.1);
+                    let towards = self.azimuth_deg.map(|a| c.fine.gain_at(e, a));
+                    let towards_ok = self
+                        .azimuth_deg
+                        .is_none_or(|a| close(c.fine.gain_at(e, a), c.coarse.gain_at(e, a)));
+                    Some(AtElevation {
+                        elevation_deg: e,
+                        best_dbi: round(best, 2),
+                        best_azimuth_deg: az,
+                        towards_dbi: towards.flatten().map(|g| round(g, 2)),
+                        reliable: close(Some(best), coarse_best) && towards_ok,
+                    })
+                })
+                .collect(),
+        )
+    }
+}
+
 #[derive(Serialize, JsonSchema)]
 pub struct MeshChange {
     pub impedance_pct: f64,
@@ -754,6 +853,10 @@ pub struct FreqOut {
     pub swr_at_feed: Checked<Swr>,
     pub losses: Checked<LossShares>,
     pub peak: Option<Checked<Peak>>,
+    /// Gain at the elevations asked for (elevations_deg). Below about 5 degrees, real
+    /// ground's ground wave and terrain matter and NEC-2 does not model them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at_elevations: Option<Vec<AtElevation>>,
     /// How much the results moved when the mesh was made twice as fine. Reliable means
     /// impedance within 5%, gain within 0.2 dB, efficiency within 2 points.
     pub mesh_change: MeshChange,
@@ -894,8 +997,10 @@ pub fn analyze(
     d: &Design,
     freqs: &[f64],
     power_w: Option<f64>,
+    angles: &Elevations,
 ) -> Result<Analysis, String> {
     check_freqs(freqs)?;
+    angles.check(d.antenna.is_grounded())?;
     let power_w = power_w.unwrap_or(DEFAULT_POWER_W);
     if !(power_w.is_finite() && power_w > 0.0) {
         return Err("power must be a positive number of watts".into());
@@ -955,6 +1060,7 @@ pub fn analyze(
                 },
                 reliable: p_ok,
             }),
+            at_elevations: angles.read(&c),
             mesh_change: MeshChange {
                 impedance_pct: pct(c.impedance_change()),
                 gain_db: round(c.gain_change_db(), 2),
@@ -1341,7 +1447,7 @@ mod tests {
             ..efhw(&[("feed_height_m", 20.0), ("far_end_height_m", 30.0)])
         })
         .unwrap();
-        let out = analyze(&engine, "d1", &d, &[7.1], None).unwrap();
+        let out = analyze(&engine, "d1", &d, &[7.1], None, &Elevations::default()).unwrap();
         let r = &out.results[0];
         assert!(!r.feed_impedance.reliable, "end-fed impedance converged?");
         assert!(r.losses.reliable && r.peak.as_ref().unwrap().reliable);
@@ -1360,9 +1466,41 @@ mod tests {
             ..efhw(&[])
         })
         .unwrap();
-        let out = analyze(&engine, "d1", &d, &[14.1], Some(100.0)).unwrap();
+        let angles = Elevations {
+            elevations_deg: vec![5.0, 10.0, 15.0, 90.0],
+            azimuth_deg: Some(0.0),
+        };
+        let out = analyze(&engine, "d1", &d, &[14.1], Some(100.0), &angles).unwrap();
         let r = &out.results[0];
         assert!(r.feed_impedance.reliable && r.losses.reliable);
+        // a half-wave-high dipole: stronger at 15 degrees than at 5, read off the samples
+        let at = r.at_elevations.as_ref().unwrap();
+        assert_eq!(at.len(), 4);
+        assert!(
+            at[2].best_dbi > at[0].best_dbi,
+            "{:?}",
+            at.iter().map(|a| a.best_dbi).collect::<Vec<_>>()
+        );
+        assert!(at
+            .iter()
+            .all(|a| a.towards_dbi.is_some_and(|t| t <= a.best_dbi)));
+        // off the 5 degree grid is refused, not interpolated
+        let off = Elevations {
+            elevations_deg: vec![12.0],
+            azimuth_deg: None,
+        };
+        let horizon = Elevations {
+            elevations_deg: vec![0.0, 10.0],
+            azimuth_deg: None,
+        };
+        let Err(e) = analyze(&engine, "d1", &d, &[14.1], None, &horizon) else {
+            panic!("the ground null at 0 degrees was accepted");
+        };
+        assert!(e.contains("null"), "{e}");
+        let Err(e) = analyze(&engine, "d1", &d, &[14.1], None, &off) else {
+            panic!("12 degrees was accepted");
+        };
+        assert!(e.contains("multiples of 5"), "{e}");
         assert!((40.0..100.0).contains(&r.feed_impedance.value.r_ohm));
         let cut = pattern(&engine, "d1", &d, 14.1, Cut::Elevation, None).unwrap();
         assert!(cut.points.len() > 30 && cut.reliable);
@@ -1372,7 +1510,14 @@ mod tests {
     fn too_many_frequencies_are_refused_before_running() {
         let d = build_design(&efhw(&[])).unwrap();
         let freqs = [7.0; MAX_ANALYZE_FREQS + 1];
-        let Err(e) = analyze(Path::new("/nonexistent"), "d1", &d, &freqs, None) else {
+        let Err(e) = analyze(
+            Path::new("/nonexistent"),
+            "d1",
+            &d,
+            &freqs,
+            None,
+            &Elevations::default(),
+        ) else {
             panic!("ran with too many frequencies");
         };
         assert!(e.contains("at most"));

@@ -37,6 +37,10 @@ pub enum Goal {
     Gain,
     /// Gain towards azimuth 0 over azimuth 180 (beams).
     FrontToBack,
+    /// Mean gain across the elevations in takeoff_deg (e.g. 10-20 for DX, 60-90 for NVIS),
+    /// towards the starting design's strongest direction. Mostly a matter of height: put
+    /// the height key in vary.
+    Takeoff,
 }
 
 impl Goal {
@@ -70,6 +74,23 @@ pub struct JobSpec {
     /// past 3 (or past its start, if worse).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub goals: Vec<Goal>,
+    /// Optimise with the takeoff goal: [low, high] degrees above the horizon, holding at
+    /// least one multiple of 5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub takeoff_deg: Option<[f64; 2]>,
+}
+
+impl JobSpec {
+    /// The takeoff band, checked, when the takeoff goal is chosen.
+    fn takeoff(&self) -> Result<Option<opt::Takeoff>, String> {
+        let wanted = self.goals.contains(&Goal::Takeoff);
+        match (wanted, self.takeoff_deg) {
+            (true, Some([low, high])) => opt::Takeoff::new(low, high).map(Some),
+            (true, None) => Err("the takeoff goal needs takeoff_deg: [low, high]".into()),
+            (false, Some(_)) => Err("takeoff_deg is only for the takeoff goal".into()),
+            (false, None) => Ok(None),
+        }
+    }
 }
 
 #[derive(Serialize, JsonSchema, Clone, Debug)]
@@ -197,6 +218,7 @@ pub fn plan(engine: &Path, d: &Design, spec: &JobSpec) -> Result<Plan, String> {
             if spec.goals.is_empty() {
                 return Err("choose at least one goal".into());
             }
+            let takeoff = spec.takeoff()?;
             design::geometry(a, freq)?;
             let started = Instant::now();
             let c = nec::converge(engine, a, freq).map_err(|e| e.to_string())?;
@@ -228,6 +250,13 @@ pub fn plan(engine: &Path, d: &Design, spec: &JobSpec) -> Result<Plan, String> {
                 .map(|&i| design::key(tt.lengths_mut()[i].0, "m"))
                 .collect();
             // the search's starting and final solves, then the result's two-mesh check
+            if takeoff.is_some() && !labels.iter().any(|l| l.contains("height")) {
+                notes.push(
+                    "no height is being varied: the takeoff angle depends mostly on height \
+                     above ground, so this goal can do little (add the height key to vary)"
+                        .into(),
+                );
+            }
             let runs = opt::MAX_TRIALS as u32 + 4;
             let est = per_trial * f64::from(runs);
             Ok(Plan {
@@ -236,7 +265,7 @@ pub fn plan(engine: &Path, d: &Design, spec: &JobSpec) -> Result<Plan, String> {
                     "optimise {} at {freq} MHz for {}, changing {} by up to 25% each \
                      (Nelder-Mead search, one engine run per trial)",
                     spec.design_id,
-                    goal_list(&spec.goals),
+                    goal_list(&spec.goals, takeoff),
                     labels.join(", ")
                 ),
                 varies: labels.join(", "),
@@ -249,14 +278,17 @@ pub fn plan(engine: &Path, d: &Design, spec: &JobSpec) -> Result<Plan, String> {
     }
 }
 
-fn goal_list(goals: &[Goal]) -> String {
-    let names: Vec<&str> = goals
+fn goal_list(goals: &[Goal], takeoff: Option<opt::Takeoff>) -> String {
+    let names: Vec<String> = goals
         .iter()
         .map(|g| match g {
-            Goal::Resonance => "resonance",
-            Goal::Swr => "lowest SWR",
-            Goal::Gain => "gain towards azimuth 0",
-            Goal::FrontToBack => "front-to-back",
+            Goal::Resonance => "resonance".into(),
+            Goal::Swr => "lowest SWR".into(),
+            Goal::Gain => "gain towards azimuth 0".into(),
+            Goal::FrontToBack => "front-to-back".into(),
+            Goal::Takeoff => takeoff.map_or("takeoff".into(), |t| {
+                format!("gain at {}-{} degrees elevation", t.low_deg, t.high_deg)
+            }),
         })
         .collect();
     names.join(" + ")
@@ -388,6 +420,9 @@ pub struct Metrics {
     pub swr: f64,
     pub gain_dbi: f64,
     pub front_to_back_db: f64,
+    /// Mean gain across the takeoff band, with the takeoff goal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub takeoff_dbi: Option<f64>,
 }
 
 fn metrics(m: &opt::Metrics) -> Metrics {
@@ -397,6 +432,7 @@ fn metrics(m: &opt::Metrics) -> Metrics {
         swr: round(m.swr, 2),
         gain_dbi: round(m.gain_dbi, 2),
         front_to_back_db: round(m.front_to_back_db, 2),
+        takeoff_dbi: m.takeoff_dbi.map(|g| round(g, 2)),
     }
 }
 
@@ -420,6 +456,9 @@ pub struct OptimiseOut {
     pub after: Metrics,
     /// Where gain and front-to-back were judged, degrees above the horizon.
     pub judged_at_elevation_deg: f64,
+    /// Where the takeoff band was judged: the starting design's strongest azimuth.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub takeoff_azimuth_deg: Option<f64>,
     #[schemars(schema_with = "design::count_schema")]
     pub trials: u32,
     /// False if stopped or out of trials before the search settled.
@@ -427,6 +466,9 @@ pub struct OptimiseOut {
     /// The improved design's two-mesh check: false means do not quote that figure.
     pub impedance_reliable: bool,
     pub pattern_reliable: bool,
+    /// What to tell the user about the result, e.g. a dimension stopped at its limit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub advice: Vec<String>,
     pub source: String,
 }
 
@@ -455,8 +497,10 @@ pub fn optimise(
             Goal::Swr => goals.swr = true,
             Goal::Gain => goals.gain = true,
             Goal::FrontToBack => goals.front_to_back = true,
+            Goal::Takeoff => {}
         }
     }
+    goals.takeoff = spec.takeoff()?;
     let problem = opt::Problem {
         engine,
         start: start.clone(),
@@ -485,6 +529,23 @@ pub fn optimise(
             to_m: round(*to, 3),
         })
         .collect();
+    // a dimension at the edge of its range means the goal wanted more than was allowed
+    let advice: Vec<String> = changes
+        .iter()
+        .filter(|c| {
+            let edge = |k: f64| (c.to_m - c.from_m * k).abs() <= 1e-3 * c.from_m.abs().max(1e-3);
+            edge(1.0 - opt::REACH) || edge(1.0 + opt::REACH)
+        })
+        .map(|c| {
+            format!(
+                "{} stopped at its {:.0}% limit ({} m): the goals would take it further; \
+                 optimise again from the new design to go on, if the site allows",
+                c.key,
+                100.0 * opt::REACH,
+                c.to_m
+            )
+        })
+        .collect();
     let antenna = d.rebuild(&outcome.template);
     let check = nec::converge(engine, &antenna, freq).map_err(|e| e.to_string())?;
     let varied: Vec<&str> = changes.iter().map(|c| c.key.as_str()).collect();
@@ -496,7 +557,7 @@ pub fn optimise(
         .collect();
     assumptions.push(format!(
         "optimised from {id} at {freq} MHz for {}: {}",
-        goal_list(&spec.goals),
+        goal_list(&spec.goals, goals.takeoff),
         changes
             .iter()
             .map(|c| format!("{} {} -> {} m", c.key, c.from_m, c.to_m))
@@ -519,10 +580,12 @@ pub fn optimise(
             before: metrics(&outcome.before),
             after: metrics(&outcome.after),
             judged_at_elevation_deg: round(outcome.elevation_deg, 1),
+            takeoff_azimuth_deg: goals.takeoff.map(|_| outcome.azimuth_deg),
             trials: outcome.trials as u32,
             settled: outcome.settled,
             impedance_reliable: check.impedance_ok(),
             pattern_reliable: check.pattern_ok(),
+            advice,
             source: format!(
                 "{}; Nelder-Mead search over template dimensions (wirecraft opt)",
                 design::engine_name(engine)
@@ -568,6 +631,7 @@ mod tests {
             freq_mhz: None,
             vary: Vec::new(),
             goals: Vec::new(),
+            takeoff_deg: None,
         }
     }
 
