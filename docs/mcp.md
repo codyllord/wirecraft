@@ -61,7 +61,7 @@ state as assumed:
 A new crate `crates/mcp`, binary `wirecraft-mcp`, stdio transport (HTTP later: keep tool
 logic in `design.rs`, free of transport), built on `rmcp` 3.x (the official Rust SDK). It calls `model`/`nec`/`rf`/`opt` in-process: no shelling out to the CLI,
 no parsing of human-readable text. It ships in the release archive beside `wirecraft` and the
-bundled `nec2++`. Register with `claude mcp add wirecraft -- /path/to/wirecraft-mcp`.
+bundled `nec2++`. Register with `claude mcp add -s user wirecraft -- /path/to/wirecraft-mcp`.
 
 State lives in the server process: designs and jobs are kept in memory, keyed by short ids,
 and gone when the session ends. `export_design` writes a project file the GUI can open.

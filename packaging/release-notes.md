@@ -10,7 +10,7 @@ signed by Apple, so the first launch needs right-click → Open → Open (or run
 `xattr -dr com.apple.quarantine wirecraft.app`). The command line tool is in `cli/`.
 
 `wirecraft-mcp` (beside the others; `cli/` on macOS) serves wirecraft to AI agents over MCP:
-`claude mcp add wirecraft -- /path/to/wirecraft-mcp`. Importing spec sheets also needs
+`claude mcp add -s user wirecraft -- /path/to/wirecraft-mcp`. Importing spec sheets also needs
 `pdftotext` (`apt install poppler-utils` / `brew install poppler`).
 
 The `nec2++` engine is necpp 2.3.5 (GPL-2.0-or-later), a separate program run by wirecraft.
