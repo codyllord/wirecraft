@@ -107,7 +107,9 @@ render_design (view side for a sloping wire, oblique otherwise) so the user can 
 5. analyze at the frequencies that matter (at most 8 per call). When the user's goal is \
 DX, NVIS or a particular region, also pass elevations_deg for it (DX: 5, 10, 15, 20; \
 regional: 20-45; NVIS: 60, 75, 90) and azimuth_deg for a target direction, and compare \
-designs on those gains, not on peak gain.
+designs on those gains, not on peak gain. With layer_km (300 for F2) each angle also gets \
+its one-hop distance, to relate angles to the stations the user wants to reach; it is \
+geometry, not a forecast that the band is open.
 6. Report:
    - the design (wire lengths and positions from the summary),
    - per band: takeoff angle and gain (and the gain at the elevations that matter to the \

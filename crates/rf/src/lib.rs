@@ -2,6 +2,7 @@
 
 mod budget;
 mod coax;
+pub mod hop;
 mod line;
 mod matching;
 mod station;

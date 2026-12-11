@@ -181,8 +181,26 @@ fn patterns(ui: &mut Ui, r: &FreqResult, kept: Option<&Kept>, grounded: bool) {
                 labels: ["front", "up", "back"],
             };
             plot.show(ui, size);
+            if grounded {
+                ui.weak(hop_line()).on_hover_text(
+                    "Ground distance of one sky-wave hop via the F2 layer (300 km): geometry \
+                     only, not a forecast. Longer paths take several hops.",
+                );
+            }
         });
     });
+}
+
+/// Where low angles land after one F2 hop.
+fn hop_line() -> String {
+    let parts: Vec<String> = [5.0, 10.0, 20.0, 30.0, 45.0]
+        .iter()
+        .map(|&e| {
+            let km = rf::hop::one_hop_km(e, rf::hop::F2_LAYER_KM);
+            format!("{e:.0}° {:.0} km", (km / 10.0).round() * 10.0)
+        })
+        .collect();
+    format!("One F2 hop: {}", parts.join(" · "))
 }
 
 pub fn plots(app: &mut App, ui: &mut Ui) {
