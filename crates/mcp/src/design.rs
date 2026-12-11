@@ -521,7 +521,8 @@ pub fn design_from_text(text: &str, format: TextFormat, from: &str) -> Result<De
 }
 
 /// A project file (.toml) or NEC deck (.nec) on this server's disk.
-pub fn load_design(path: &Path) -> Result<Design, String> {
+/// A design file's text, its format, and a label saying where it came from.
+pub fn read_design_file(path: &Path) -> Result<(String, TextFormat, String), String> {
     let bytes = std::fs::read(path).map_err(|e| path_error(path, e))?;
     let is_deck = path
         .extension()
@@ -529,10 +530,14 @@ pub fn load_design(path: &Path) -> Result<Design, String> {
     let from = format!("{} on {}", path.display(), host());
     if is_deck {
         // decks from old tools may carry Latin-1 comments
-        design_from_text(&String::from_utf8_lossy(&bytes), TextFormat::Nec, &from)
+        Ok((
+            String::from_utf8_lossy(&bytes).into_owned(),
+            TextFormat::Nec,
+            from,
+        ))
     } else {
         let text = String::from_utf8(bytes).map_err(|e| path_error(path, e))?;
-        design_from_text(&text, TextFormat::Toml, &from)
+        Ok((text, TextFormat::Toml, from))
     }
 }
 
@@ -1360,7 +1365,7 @@ mod tests {
 
     #[test]
     fn missing_files_say_which_machine_was_searched() {
-        let e = load_design(Path::new("/nonexistent/40m-dipole.toml"))
+        let e = read_design_file(Path::new("/nonexistent/40m-dipole.toml"))
             .err()
             .unwrap();
         assert!(e.contains(&host()) && e.contains("as `text`"), "{e}");

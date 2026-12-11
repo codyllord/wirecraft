@@ -216,15 +216,19 @@ build (version + git commit, stamped by `build.rs`, `-dirty` if the tree was), t
 binary's SHA-256, the result, and the SHA-256 of the result less its volatile fields
 (timings, server-assigned ids). The result carries `provenance {receipt, result_sha256,
 built_by}`. The ledger defaults to `$XDG_STATE_HOME/wirecraft/receipts.jsonl`; one write per
-receipt on an O_APPEND file so two servers cannot tear a line; it is read back on start, so
-audits and verification outlive restarts.
+receipt on an O_APPEND file so two servers cannot tear a line, and a line torn by a crash
+is ended on the next start; it is read back on start. load_design receipts hold the text
+that was read, never a path, so a replay never reads the server's files. JSON floats
+round-trip exactly (`float_roundtrip`), so a design read back from the ledger is bit-identical.
+The build stamp reruns on any source change, so an uncommitted edit shows as `-dirty`.
 
 **Replay.** A receipt is replayed from itself alone, not from server memory: the recorded
 design and arguments go back through the same functions, and the new result's hash is
 compared. NEC-2 and the rf models are deterministic, so the same engine binary and build give
 byte-identical output; `verify` reports a different engine or build separately, and lists
-the fields that moved if the hash differs. `verify_receipt` does it over MCP (optimise
-excepted: it reruns the whole search); `wirecraft-mcp verify LEDGER [RECEIPT]...` does any
+the fields that moved if the hash differs. `verify_receipt` does it over MCP for the instant
+tools and analyze/pattern; job receipts (sweep, optimise) are refused there, since a replay
+would spend the job's engine time again without the user's yes; `wirecraft-mcp verify LEDGER [RECEIPT]...` does any
 or all of them and exits non-zero on a mismatch. A cancelled optimise is filed as
 `optimise (cancelled)` and not replayable, since its spec would run to the end. Tested end
 to end: build, optimise, sweep, analyze, then replay all of them from the ledger in a fresh
@@ -235,7 +239,9 @@ it in the receipts' results and arguments (the user's own inputs count), at the 
 is written with: 6.5 matches 6.52, 6.6 does not. Numbers inside result text (notes,
 assumptions) count. Skipped as names, not quantities: numbers glued to letters (RG-8X,
 LMR-400, d12), list markers, band names ("40 m band", "40/20/15"). What is left is returned as
-`ungrounded`; the instructions tell the agent to fix those before answering. It is
+`ungrounded`; the instructions tell the agent to fix those before answering. By default it
+checks only receipts made since the server started: against weeks of old sweeps nearly any
+number finds a match somewhere. Older receipts can be named explicitly. It is
 deterministic and needs no model; it cannot tell a number quoted in the wrong place (a 20 m
 gain reported as the 40 m gain), so the context is returned with each match for a human to
 check.

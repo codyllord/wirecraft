@@ -136,7 +136,10 @@ fn open_ledger(
     if off && path.is_some() {
         return Err("--ledger and --no-ledger together".into());
     }
-    let engine_id = proof::EngineId::of(engine)?;
+    // without a readable engine, receipts just do not name one; engine tools report their own errors
+    let engine_id = proof::EngineId::of(engine)
+        .map_err(|e| eprintln!("wirecraft-mcp: {e}; receipts will not name the engine"))
+        .ok();
     let path = if off {
         None
     } else {
@@ -145,7 +148,7 @@ fn open_ledger(
                 .ok_or("no place for the receipt ledger: give --ledger PATH (or --no-ledger)")?,
         )
     };
-    proof::Ledger::open(path, Some(engine_id))
+    proof::Ledger::open(path, engine_id)
         .map_err(|e| format!("{e} (or run with --ledger PATH / --no-ledger)"))
 }
 

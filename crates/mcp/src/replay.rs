@@ -1,6 +1,6 @@
 //! Run a receipt again from what it recorded, nothing else.
 
-use crate::design::{self, BuildDesign, Cut, TextFormat};
+use crate::design::{self, BuildDesign, Cut};
 use crate::jobs::{self, JobKind, JobSpec};
 use crate::proof::{judge, EngineId, Receipt, Verdict};
 use serde::de::DeserializeOwned;
@@ -59,18 +59,11 @@ pub fn rerun(engine: &Path, r: &Receipt) -> Result<Value, String> {
             to_value(design::summary(&id(), &design::build_design(&b)?))
         }
         "load_design" => {
-            let d = match (
-                arg::<Option<String>>(&r.args, "text")?,
-                arg::<Option<String>>(&r.args, "path")?,
-            ) {
-                (Some(text), _) => design::design_from_text(
-                    &text,
-                    arg::<Option<TextFormat>>(&r.args, "format")?.unwrap_or(TextFormat::Toml),
-                    "text",
-                )?,
-                (None, Some(path)) => design::load_design(Path::new(&path))?,
-                _ => return Err("receipt has neither text nor path".into()),
-            };
+            let d = design::design_from_text(
+                &arg::<String>(&r.args, "text")?,
+                arg(&r.args, "format")?,
+                &arg::<String>(&r.args, "from")?,
+            )?;
             to_value(design::summary(&id(), &d))
         }
         "analyze" => to_value(design::analyze(

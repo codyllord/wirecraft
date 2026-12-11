@@ -200,7 +200,9 @@ pub fn plan(engine: &Path, d: &Design, spec: &JobSpec) -> Result<Plan, String> {
             design::geometry(a, freq)?;
             let started = Instant::now();
             let c = nec::converge(engine, a, freq).map_err(|e| e.to_string())?;
-            let per_trial = started.elapsed().as_secs_f64() / 2.0;
+            // a trial solves the finer mesh, which costs most of a two-mesh check (MoM goes
+            // as N^3): the whole check is the safe figure for an upper bound
+            let per_trial = started.elapsed().as_secs_f64();
             let mut notes = Vec::new();
             if !c.impedance_ok() {
                 if let Some(g) = spec.goals.iter().find(|g| g.needs_impedance()) {
@@ -225,8 +227,8 @@ pub fn plan(engine: &Path, d: &Design, spec: &JobSpec) -> Result<Plan, String> {
                 .iter()
                 .map(|&i| design::key(tt.lengths_mut()[i].0, "m"))
                 .collect();
-            // two final solves: the improved design, then its convergence check
-            let runs = opt::MAX_TRIALS as u32 + 3;
+            // the search's starting and final solves, then the result's two-mesh check
+            let runs = opt::MAX_TRIALS as u32 + 4;
             let est = per_trial * f64::from(runs);
             Ok(Plan {
                 kind: spec.kind,

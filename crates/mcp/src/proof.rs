@@ -117,6 +117,8 @@ pub struct Ledger {
     file: Option<PathBuf>,
     recent: VecDeque<Receipt>,
     next: u64,
+    /// Serial of the first receipt made by this process.
+    first: u64,
     pub engine: Option<EngineId>,
 }
 
@@ -127,6 +129,7 @@ impl Ledger {
             file: None,
             recent: VecDeque::new(),
             next: 1,
+            first: 1,
             engine,
         };
         let Some(path) = file else {
@@ -141,12 +144,21 @@ impl Ledger {
                 ledger.push(r);
             }
         }
+        ledger.first = ledger.next;
         // fail now, not on the first tool call
-        std::fs::OpenOptions::new()
+        let mut f = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&path)
             .map_err(|e| format!("cannot write ledger {}: {e}", path.display()))?;
+        // a crash mid-line leaves no newline: end that line, or the next receipt joins it
+        let torn = std::fs::read(&path)
+            .map(|b| b.last().is_some_and(|&c| c != b'\n'))
+            .unwrap_or(false);
+        if torn {
+            f.write_all(b"\n")
+                .map_err(|e| format!("cannot write ledger {}: {e}", path.display()))?;
+        }
         ledger.file = Some(path);
         Ok(ledger)
     }
@@ -209,6 +221,12 @@ impl Ledger {
 
     pub fn get(&self, id: &str) -> Option<&Receipt> {
         self.recent.iter().rev().find(|r| r.id == id)
+    }
+
+    /// Receipts made since this process started: an audit's default, since against weeks
+    /// of old results nearly any number finds a match somewhere.
+    pub fn this_run(&self) -> impl Iterator<Item = &Receipt> {
+        self.recent.iter().filter(|r| serial(&r.id) >= self.first)
     }
 
     pub fn recent(&self) -> impl Iterator<Item = &Receipt> {
@@ -442,7 +460,8 @@ fn leaves(path: &str, v: &Value, out: &mut Vec<(String, f64)>) {
     match v {
         Value::Number(n) => out.extend(n.as_f64().map(|f| (path.to_string(), f))),
         Value::String(s) => {
-            for n in numbers(s) {
+            // ids and model names (d12, LMR-400) are not evidence for a quantity
+            for n in numbers(s).into_iter().filter(|n| !is_name(s, n)) {
                 out.push((path.to_string(), n.value));
             }
         }
@@ -570,6 +589,9 @@ mod tests {
             skipped.contains(&"40") && skipped.contains(&"8"),
             "{skipped:?}"
         );
+        // ids and cable names in results are not evidence
+        let ids = receipt(json!({"design_id": "d12", "cable": "LMR-400"}), json!({}));
+        assert!(!audit("12 dB and 400 W", [&ids]).grounded);
         // precision is honoured: 6.6 is not 6.52
         assert!(!audit("6.6 dBi", [&r]).grounded);
         assert!(audit("6.52 dBi", [&r]).grounded);
@@ -612,9 +634,24 @@ mod tests {
             .unwrap();
         l.record("t", json!({}), None, false, json!({"v": 2}))
             .unwrap();
-        let back = Ledger::open(Some(path), None).unwrap();
+        let back = Ledger::open(Some(path.clone()), None).unwrap();
         assert!(back.get(&p.receipt).is_some());
         assert_eq!(back.next, 3);
+        // old receipts are kept but are not this run's
+        assert_eq!(back.this_run().count(), 0);
+        // a torn last line does not swallow the next receipt
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"{\"id\":\"r3-")
+            .unwrap();
+        let mut l = Ledger::open(Some(path.clone()), None).unwrap();
+        let q = l
+            .record("t", json!({}), None, false, json!({"v": 3}))
+            .unwrap();
+        let back = Ledger::open(Some(path), None).unwrap();
+        assert!(back.get(&q.receipt).is_some());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

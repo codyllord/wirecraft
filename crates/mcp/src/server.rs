@@ -184,7 +184,8 @@ fn execute(
         }
     };
     // a stopped search is a partial result: replaying the spec would run it to the end
-    let tool = if cancel.load(Ordering::Relaxed) {
+    let stopped = spec.kind == jobs::JobKind::Optimise && cancel.load(Ordering::Relaxed);
+    let tool = if stopped {
         "optimise (cancelled)"
     } else {
         tool
@@ -217,7 +218,7 @@ pub struct VerifyArgs {
 pub struct AuditArgs {
     /// The answer as you are about to give it to the user, whole.
     pub text: String,
-    /// Receipts to check against; default every receipt this server holds.
+    /// Receipts to check against; default those made since this server started.
     pub receipts: Option<Vec<String>>,
 }
 
@@ -482,20 +483,23 @@ impl Wirecraft {
         &self,
         Parameters(p): Parameters<LoadDesign>,
     ) -> Result<Json<Proved<design::DesignSummary>>, String> {
-        let d = match (&p.text, &p.path) {
-            (Some(text), None) => design::design_from_text(
+        let (text, format, from) = match (p.text, p.path) {
+            (Some(text), None) => (
                 text,
                 p.format.unwrap_or(design::TextFormat::Toml),
-                "text",
-            )?,
+                "text".to_string(),
+            ),
             (None, Some(path)) => {
                 self.files_allowed("load_design's path")?;
-                design::load_design(Path::new(path))?
+                design::read_design_file(Path::new(&path))?
             }
             _ => return Err("give exactly one of text or path".into()),
         };
+        let d = design::design_from_text(&text, format, &from)?;
         let id = self.keep(d.clone())?;
-        self.prove("load_design", &p, None, false, design::summary(&id, &d))
+        // the receipt holds the text read, so a replay never touches the file
+        let args = serde_json::json!({"text": text, "format": format, "from": from});
+        self.prove("load_design", &args, None, false, design::summary(&id, &d))
     }
 
     #[tool(
@@ -663,13 +667,21 @@ impl Wirecraft {
                     j.trials = Some(trials as u32);
                 }
             };
-            let outcome = execute(&engine, &d, &spec, &cancel, tell, &designs, &ledger);
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                execute(&engine, &d, &spec, &cancel, tell, &designs, &ledger)
+            }))
+            .unwrap_or_else(|_| {
+                Err("the job crashed (a bug in wirecraft); nothing was kept".into())
+            });
             let mut store = jobs.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(j) = store.by_id.get_mut(&id) {
                 j.took_s = j.started.map(|s| s.elapsed().as_secs_f64());
                 match outcome {
                     Ok(v) => {
-                        j.phase = if cancel.load(Ordering::Relaxed) {
+                        // a sweep cannot be stopped part way, so it always finishes
+                        let stopped =
+                            spec.kind == jobs::JobKind::Optimise && cancel.load(Ordering::Relaxed);
+                        j.phase = if stopped {
                             Phase::Cancelled
                         } else {
                             Phase::Done
@@ -731,8 +743,9 @@ impl Wirecraft {
         description = "Prove a result: run the tool call behind a receipt again from the \
         receipt alone (its arguments, the whole design, nothing from memory) and compare \
         result hashes. reproduced=true means the same engine binary and wirecraft build \
-        give byte-identical numbers. Same cost as the original call; an optimise receipt \
-        is refused here (replay it with `wirecraft-mcp verify` on the server)."
+        give byte-identical numbers. Same cost as the original call; job receipts \
+        (sweep, optimise) are refused here (replay those with `wirecraft-mcp verify` on the \
+        server)."
     )]
     async fn verify_receipt(
         &self,
@@ -748,10 +761,10 @@ impl Wirecraft {
             })?;
             (r, ledger.engine.clone())
         };
-        if receipt.tool == "optimise" {
+        if matches!(receipt.tool.as_str(), "sweep" | "optimise") {
             return Err(
-                "an optimise replay reruns the whole search: use `wirecraft-mcp verify \
-                        LEDGER RECEIPT` on the server"
+                "a job's replay costs the whole job again, without the user's yes: \
+                        replay it with `wirecraft-mcp verify LEDGER RECEIPT` on the server"
                     .into(),
             );
         }
@@ -777,7 +790,7 @@ impl Wirecraft {
     ) -> Result<Json<proof::Audit>, String> {
         let ledger = self.ledger.lock().map_err(|_| "ledger poisoned")?;
         let picked: Vec<&proof::Receipt> = match &p.receipts {
-            None => ledger.recent().collect(),
+            None => ledger.this_run().collect(),
             Some(ids) => {
                 let missing: Vec<&String> =
                     ids.iter().filter(|i| ledger.get(i).is_none()).collect();

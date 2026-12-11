@@ -20,7 +20,7 @@ opt = { package = "wirecraft-opt", path = "../opt" }
 view = { package = "wirecraft-view", path = "../view" }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
 tokio-util = "0.7"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-std", "net", "signal", "time"] }
 resvg = "0.50"

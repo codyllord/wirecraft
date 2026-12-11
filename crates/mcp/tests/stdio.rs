@@ -414,11 +414,12 @@ fn jobs_need_their_token_and_results_can_be_proved() {
         .tool("verify_receipt", json!({"receipt": receipt}))
         .unwrap();
     assert_eq!(v["reproduced"], true, "{v}");
+    // a job's replay costs the job again: only on the server's command line (below)
     let sweep_receipt = done["result"]["provenance"]["receipt"].as_str().unwrap();
-    let v = s
+    let e = s
         .tool("verify_receipt", json!({"receipt": sweep_receipt}))
-        .unwrap();
-    assert_eq!(v["reproduced"], true, "{v}");
+        .unwrap_err();
+    assert!(e.contains("wirecraft-mcp verify"), "{e}");
 
     // an answer quoting a tool number passes; one with an invented number does not
     let gain = analysed["results"][0]["peak"]["value"]["gain_dbi"]
@@ -446,7 +447,7 @@ fn jobs_need_their_token_and_results_can_be_proved() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{text}");
     assert!(
-        text.contains("optimise") && !text.contains("FAIL"),
+        text.contains("optimise") && text.contains("sweep") && !text.contains("FAIL"),
         "{text}"
     );
     std::fs::remove_dir_all(&dir).unwrap();

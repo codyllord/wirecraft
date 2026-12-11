@@ -1,5 +1,7 @@
-//! Stamp the build with the git commit, for provenance receipts.
+//! Stamp the build with the git commit, and "-dirty" if tracked files differ from it, for
+//! provenance receipts.
 
+use std::path::Path;
 use std::process::Command;
 
 fn git(args: &[&str]) -> Option<String> {
@@ -21,19 +23,17 @@ fn main() {
         commit.unwrap_or_else(|| "commit unknown".into())
     );
     println!("cargo:rerun-if-env-changed=WIRECRAFT_COMMIT");
-    // a new commit or a checkout moves HEAD or the ref it names
-    if let Some(dir) = git(&["rev-parse", "--absolute-git-dir"]) {
-        println!("cargo:rerun-if-changed={dir}/HEAD");
-        println!("cargo:rerun-if-changed={dir}/index");
-        if let Some(r) = git(&["symbolic-ref", "-q", "HEAD"]) {
-            if let Some(common) = git(&["rev-parse", "--git-common-dir"]) {
-                let common = std::path::Path::new(&common);
-                let common = if common.is_absolute() {
-                    common.to_path_buf()
-                } else {
-                    std::env::current_dir().unwrap_or_default().join(common)
-                };
-                println!("cargo:rerun-if-changed={}", common.join(r).display());
+    // any source edit, staged or not, may change the dirty mark: watch every crate's tree
+    println!("cargo:rerun-if-changed=..");
+    // a commit or checkout moves HEAD or the ref it names (loose or packed)
+    let paths = ["HEAD", "index", "packed-refs"]
+        .map(String::from)
+        .into_iter()
+        .chain(git(&["symbolic-ref", "-q", "HEAD"]));
+    for p in paths {
+        if let Some(path) = git(&["rev-parse", "--path-format=absolute", "--git-path", &p]) {
+            if Path::new(&path).exists() {
+                println!("cargo:rerun-if-changed={path}");
             }
         }
     }
