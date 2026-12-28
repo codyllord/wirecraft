@@ -505,7 +505,11 @@ pub fn explore(
             let low = values.iter().copied().fold(f64::INFINITY, f64::min);
             let high = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
             let at = b.dimensions[k];
-            if low < high && (at == low || at == high) {
+            // if another value does as well, going further is not worth suggesting
+            let matters = !done
+                .iter()
+                .any(|(v, _)| v.ties_with_best && v.dimensions[k] != at);
+            if matters && low < high && (at == low || at == high) {
                 notes.push(format!(
                     "the best {k} ({at}) is at the edge of the values tried: values beyond \
                      it may do better"
@@ -637,6 +641,13 @@ mod tests {
         let got = run(&d, &s);
         assert_eq!(got.out.variants.len(), 2);
         assert!(got.out.notes.iter().any(|n| n.contains("trim")));
+        // a counterpoise that makes no difference is not worth taking further
+        let s2 = spec(json!({
+            "site": site, "takeoff_deg": [15, 30], "grid": {"counterpoise_m": [1, 1.5]}
+        }));
+        let same = run(&d, &s2).out;
+        assert!(same.variants.iter().any(|v| v.ties_with_best));
+        assert!(!same.notes.iter().any(|n| n.contains("edge")));
         for v in &got.out.variants {
             let swapped = v.fed_from_far_support.unwrap();
             assert_eq!(
