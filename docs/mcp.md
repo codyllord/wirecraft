@@ -203,6 +203,9 @@ These are wirecraft changes, independent of MCP, and the MCP is only as grounded
    meshes, carries them to the analyser's plane (through the transformer ratio, and the
    design's coax for `radio`) and returns rows, both lowest-SWR frequencies and the shift.
    Same in `wirecraft vna` and the app's SWR plot. This is the instrument for G1.
+   Takeoff angle vs distance (done 2026-12-10): `rf::hop` is the one-hop geometry of a thin
+   layer over a spherical Earth (3836 km at 0° via a 300 km F2 layer); `analyze` adds
+   `one_hop_km` per elevation with `layer_km`. No MUF, absorption or tilt.
 4. **M4 end-fed:** G1, validated against real measurements before `optimise` lifts its
    refusal.
 

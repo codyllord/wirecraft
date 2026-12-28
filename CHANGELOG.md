@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Takeoff angle vs distance: `analyze` gives each elevation's one-hop ground distance with
+  `layer_km` (300 for F2), and the app lists where 5-45° land under the elevation plot.
+  Geometry only (`rf::hop`), not a propagation forecast
+
 - Takeoff angles: `analyze` reports gain at chosen elevations (`elevations_deg`, best over
   azimuth and towards `azimuth_deg`), each checked on two meshes
 - Optimiser goal "gain between two elevations" (mean gain across the band, e.g. 10-20° for
