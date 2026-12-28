@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Antennas over 6000 segments are refused: a mistyped length could take all memory
+- `explore` jobs over MCP: every combination of a few dimension values, and between two
+  supports both feed ends and both places for the spare rope, solved at up to 8 frequencies and ranked by gain over a takeoff band
+  or by least loss. Near-ties are marked, and the best is kept as a design
 - `fit_to_site` MCP tool: hang an EFHW or dipole between two supports from their heights and
   spacing. Gives wire end heights for `build_design` and the rope at each end, or the longest
   wire that fits and attachment heights that would make it fit

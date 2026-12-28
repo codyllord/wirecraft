@@ -77,7 +77,7 @@ pub struct Dimension {
     pub site_dependent: bool,
 }
 
-fn dimensions(t: &Template) -> Vec<Dimension> {
+pub fn dimensions(t: &Template) -> Vec<Dimension> {
     let mut t = t.clone();
     t.fields()
         .into_iter()
@@ -98,7 +98,7 @@ fn dimensions(t: &Template) -> Vec<Dimension> {
         .collect()
 }
 
-fn set_dimensions(t: &mut Template, values: &BTreeMap<String, f64>) -> Result<(), String> {
+pub fn set_dimensions(t: &mut Template, values: &BTreeMap<String, f64>) -> Result<(), String> {
     let known: Vec<String> = dimensions(t).into_iter().map(|d| d.key).collect();
     if let Some(bad) = values.keys().find(|k| !known.contains(k)) {
         return Err(format!(
@@ -899,7 +899,7 @@ pub struct Analysis {
     pub engine_seconds: f64,
 }
 
-fn pct(v: f64) -> f64 {
+pub fn pct(v: f64) -> f64 {
     round(100.0 * v, 1)
 }
 

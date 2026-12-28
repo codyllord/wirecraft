@@ -31,6 +31,10 @@ pub struct FitToSite {
     pub end_rope_m: Option<f64>,
     /// EFHW counterpoise length, m; default the template's.
     pub counterpoise_m: Option<f64>,
+    /// EFHW: put the spare rope at the fed end, pulling the wire up to the far support.
+    /// Default false: the feed sits at its support and the spare rope is at the far end.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub spare_rope_at_feed: bool,
 }
 
 #[derive(Serialize, JsonSchema, Debug)]
@@ -81,6 +85,7 @@ struct Load {
     wire_m: f64,
     rope_m: f64,
     counterpoise_m: Option<f64>,
+    spare_at_feed: bool,
 }
 
 impl Load {
@@ -100,8 +105,9 @@ impl Load {
         if spare < -1e-9 {
             return Err(too_short());
         }
-        // an end-fed wire hangs close to the feed's support, a dipole in the middle
+        // an end-fed wire hangs close to one support, a dipole in the middle
         let first = match self.counterpoise_m {
+            Some(_) if self.spare_at_feed => self.rope_m + spare.max(0.0),
             Some(_) => self.rope_m,
             None => self.rope_m + spare.max(0.0) / 2.0,
         };
@@ -183,6 +189,9 @@ pub fn fit_to_site(q: &FitToSite) -> Result<Fit, String> {
     if q.counterpoise_m.is_some() && default_counterpoise.is_none() {
         return Err("counterpoise_m: a dipole has none".into());
     }
+    if q.spare_rope_at_feed && kind != Kind::Efhw {
+        return Err("spare_rope_at_feed: a dipole is centred between its supports".into());
+    }
     for (name, v, zero_ok) in [
         (
             "feed_support_height_m",
@@ -224,6 +233,7 @@ pub fn fit_to_site(q: &FitToSite) -> Result<Fit, String> {
                 "template starting value",
             )
         }),
+        spare_at_feed: q.spare_rope_at_feed,
     };
 
     let mut notes = vec![
@@ -256,6 +266,13 @@ pub fn fit_to_site(q: &FitToSite) -> Result<Fit, String> {
             (None, vec![why], alternatives)
         }
     };
+    if let Some(p) = placement.as_ref().filter(|_| q.spare_rope_at_feed) {
+        notes.push(format!(
+            "the feed hangs in the air on {} m of rope: the transformer and coax pull the \
+             wire down there, which is not modelled",
+            p.feed_rope_m
+        ));
+    }
     let low = placement.as_ref().is_some_and(|p| {
         ["feed_height_m", "far_end_height_m", "height_m"]
             .iter()
@@ -299,7 +316,24 @@ mod tests {
             wire_m: None,
             end_rope_m: None,
             counterpoise_m: None,
+            spare_rope_at_feed: false,
         }
+    }
+
+    #[test]
+    fn spare_rope_goes_where_asked() {
+        let mut q = trees("efhw", 12.0, 18.0, 26.0);
+        let at_far = fit_to_site(&q).unwrap().placement.unwrap();
+        q.spare_rope_at_feed = true;
+        let at_feed = fit_to_site(&q).unwrap().placement.unwrap();
+        assert_eq!(at_far.feed_rope_m, 0.5);
+        assert_eq!(at_feed.far_rope_m, 0.5);
+        assert_eq!(at_feed.feed_rope_m, at_far.far_rope_m);
+        // the same line, so the wire only slides up it
+        assert!(at_feed.dimensions["feed_height_m"] > at_far.dimensions["feed_height_m"]);
+        assert_eq!(at_feed.wire_span_m, at_far.wire_span_m);
+        q.kind = "dipole".into();
+        assert!(fit_to_site(&q).is_err());
     }
 
     #[test]

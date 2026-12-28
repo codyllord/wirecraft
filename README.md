@@ -98,8 +98,8 @@ Tools: `list_templates`, `describe_template`, `list_presets`, `fit_to_site`, `bu
 pattern or currents laid over), `export_design`; a `design_antenna` prompt; a `wirecraft://limits`
 resource.
 
-- **Jobs:** `plan_job` / `run_job` / `job_status` / `cancel_job` for SWR sweeps and the
-  optimiser. Anything estimated over 5 s needs a single-use confirm token the user agreed to.
+- **Jobs:** `plan_job` / `run_job` / `job_status` / `cancel_job` for SWR sweeps, the
+  optimiser and `explore` (compare feed ends, lengths and heights at a site). Anything estimated over 5 s needs a single-use confirm token the user agreed to.
 - **Proof:** every numeric result gets a receipt in a ledger (`--ledger`, default
   `~/.local/state/wirecraft/receipts.jsonl`). `verify_receipt` or `wirecraft-mcp verify LEDGER`
   replays receipts and checks the results come out byte-identical; `audit_answer` lists any

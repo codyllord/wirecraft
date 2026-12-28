@@ -202,6 +202,60 @@ fn a_site_fit_builds_and_its_receipt_replays() {
 }
 
 #[test]
+fn an_explore_ranks_a_site_and_its_receipt_replays_on_the_command_line() {
+    let dir = std::env::temp_dir().join(format!("wirecraft-explore-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ledger = dir.join("receipts.jsonl");
+    let mut s = Session::start_with(&["--ledger", ledger.to_str().unwrap(), "--no-library"]);
+    let built = s
+        .tool("build_design", json!({"kind": "efhw", "freq_mhz": 7.1}))
+        .unwrap();
+    let plan = s
+        .tool(
+            "plan_job",
+            json!({
+                "kind": "explore", "design_id": built["design_id"], "freqs_mhz": [7.1],
+                "grid": {"counterpoise_m": [1, 3]}, "takeoff_deg": [10, 20],
+                "site": {
+                    "feed_support_height_m": 9, "far_support_height_m": 14, "spacing_m": 25
+                }
+            }),
+        )
+        .unwrap();
+    assert_eq!(plan["engine_runs_max"], 16, "{plan}");
+    let mut status = s
+        .tool(
+            "run_job",
+            json!({"job_id": plan["job_id"], "confirm": plan["confirm"], "wait_s": 50}),
+        )
+        .unwrap();
+    while status["phase"] == "running" {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        status = s
+            .tool("job_status", json!({"job_id": plan["job_id"]}))
+            .unwrap();
+    }
+    assert_eq!(status["phase"], "done", "{status}");
+    assert_eq!(status["trials_done"], 16);
+    let result = &status["result"];
+    assert_eq!(result["variants"].as_array().unwrap().len(), 8);
+    let best = result["new_design_id"].as_str().expect("a best design");
+    s.tool(
+        "export_design",
+        json!({"design_id": best, "format": "toml"}),
+    )
+    .unwrap();
+    drop(s);
+    let out = Command::new(env!("CARGO_BIN_EXE_wirecraft-mcp"))
+        .args(["verify", ledger.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && text.contains("explore"), "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn mistakes_come_back_as_tool_errors() {
     let mut s = Session::start();
     let e = s

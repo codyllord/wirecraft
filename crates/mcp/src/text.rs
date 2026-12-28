@@ -27,7 +27,7 @@ in clients with MCP Apps; you cannot see that view, so use render_design when yo
 look at the design.
 9. render_design pictures are for showing the user and checking the geometry looks as \
 intended. Take numbers from the tool results, never by measuring a picture.
-10. Sweeps and optimisation are jobs: plan_job first. If it returns a confirm token, show \
+10. Sweeps, explore and optimisation are jobs: plan_job first. If it returns a confirm token, show \
 the user the plan (summary, est_seconds_max, notes) and wait for their yes before run_job; \
 never pass the token on your own judgment. A refused plan says why: report it, do not work \
 around it.
@@ -78,6 +78,8 @@ goal the mean gain across an elevation band towards the starting design's strong
 direction. It refuses \
 impedance goals where the impedance does not converge. Its result is a local optimum from \
 the starting design, not the best antenna possible.
+- **An explore ranks only the variants listed**, by gain or loss, not by SWR or how \
+hard they are to put up. Variants marked ties_with_best are not really worse than the best.
 - **Low angles over real ground are the weakest part of the pattern.** Below about 5 \
 degrees NEC-2's far field leaves out the ground wave, terrain and buildings; gain there is \
 for comparing designs, not a prediction of signal strength. Elevations are sampled every \
@@ -129,7 +131,8 @@ compare_measurement shows where model and antenna differ; quote its shift and ro
 say where the simulation did not converge.
 8. Offer a render_design with the pattern overlay, export_design so they can open it in \
 the wirecraft app, to compare variants (another feed end, height or counterpoise) with \
-further analyze calls, an SWR sweep, or an optimisation (plan_job; the user agrees to the \
+further analyze calls, an SWR sweep, an explore job (which feed end, counterpoise or height does best at \
+their site), or an optimisation (plan_job; the user agrees to the \
 plan before it runs).
 "
     )

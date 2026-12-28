@@ -2,6 +2,7 @@
 
 use crate::components::Parts;
 use crate::design::{self, BuildDesign, Cut};
+use crate::explore;
 use crate::jobs::{self, JobKind, JobSpec};
 use crate::proof::{judge, EngineId, Receipt, Verdict};
 use crate::site;
@@ -24,6 +25,7 @@ pub fn replayable(tool: &str) -> bool {
             | "pattern"
             | "sweep"
             | "optimise"
+            | "explore"
     )
 }
 
@@ -111,13 +113,24 @@ pub fn rerun(engine: &Path, r: &Receipt) -> Result<Value, String> {
             arg::<Cut>(&r.args, "cut")?,
             arg(&r.args, "through_deg")?,
         )?),
-        "sweep" | "optimise" => {
+        "sweep" | "optimise" | "explore" => {
             let spec: JobSpec =
                 serde_json::from_value(r.args.clone()).map_err(|e| e.to_string())?;
+            let never = AtomicBool::new(false);
             match spec.kind {
                 JobKind::Sweep => to_value(jobs::sweep(engine, &spec.design_id, design()?, &spec)?),
+                JobKind::Explore => {
+                    let got = explore::explore(
+                        engine,
+                        &spec.design_id,
+                        design()?,
+                        &spec,
+                        &never,
+                        |_| {},
+                    )?;
+                    to_value(got.out)
+                }
                 JobKind::Optimise => {
-                    let never = AtomicBool::new(false);
                     let got = jobs::optimise(
                         engine,
                         &spec.design_id,
