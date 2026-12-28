@@ -1,7 +1,7 @@
 # Driving wirecraft from an agent (MCP) — design
 
 Status: M1 and M1.5 (pictures) built 2026-12-02 (`crates/mcp`). M2 (jobs) and the proof layer
-built 2026-12-10. Component spec sheets built 2026-12-10. M3 started 2026-12-10: G4 takeoff angles and G2 `fit_to_site` done; `explore`, G3 multi-band next. M4 not started.
+built 2026-12-10. Component spec sheets built 2026-12-10. M3 started 2026-12-10: G4 takeoff angles and G2 `fit_to_site` + `explore` done; G3 multi-band next. M4 not started.
 
 Decided 2026-12-02: stdio transport now, streamable HTTP later; confirm threshold 5 s of
 estimated engine time; M1 before the end-fed fix.
@@ -121,7 +121,7 @@ These are wirecraft changes, independent of MCP, and the MCP is only as grounded
   network-modelled transformer. Until then, `optimise` on an end-fed design refuses
   impedance goals and says why; pattern and loss goals are fine (they converge to 0.02 dB).
   Cody's NanoVNA readings of the real EFHW (phase 7) are the test case.
-- **G2 Site model (`fit_to_site` done 2026-12-27; `explore` not).** Rope, wire and rope in
+- **G2 Site model (done 2026-12-27: `fit_to_site`, `explore`).** Rope, wire and rope in
   one straight line between the attachment points (`model::Site`). EFHW hangs by the feed
   support, the spare rope at the far end; dipole is centred and level at the lower support's
   height. A misfit returns the longest wire and lowered attachments that fit, never putting
@@ -198,10 +198,15 @@ These are wirecraft changes, independent of MCP, and the MCP is only as grounded
    starting design's impedance does not converge (G1), runs `opt` with the design's own
    station (coax, tuner, loads kept), re-checks the result on two meshes, and stores it as a
    new design (`new_design_id`). Designs now keep their template for this; loaded files
-   cannot be optimised. Not done: `explore`, `compare`, multi-frequency goals (G3).
+   cannot be optimised. `explore` added 2026-12-27. Not done: `compare`, multi-frequency goals (G3).
 2b. **Proof layer (done, 2026-12-10):** see "Proving answers" below.
 2c. **Component spec sheets (done, 2026-12-10):** see below.
-3. **M3 site + goals:** G4 and G2 `fit_to_site` done; `explore`, G3 next.
+3. **M3 site + goals:** G4 and G2 done; G3 next. `explore` (`crates/mcp/src/explore.rs`): up to 64
+   combinations of `grid` values, with `site` hung by `fit_to_site` and fed from either
+   support, two-mesh solve per frequency. Score = mean over frequencies of the takeoff-band
+   gain (best azimuth) or far-field share; unreliable variants rank last, scores within
+   0.2 dB / 2 points are ties, SWR is null where it does not converge. Directions are given in
+   one site frame for both feed ends.
 3b. **Phase 7 measurements (started 2026-12-10):** `compare_measurement` (Touchstone `.s1p`
    text, `at` antenna or radio) simulates up to 41 points across the sweep's range on both
    meshes, carries them to the analyser's plane (through the transformer ratio, and the

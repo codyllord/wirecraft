@@ -4,6 +4,7 @@
 
 mod components;
 mod design;
+mod explore;
 mod http;
 mod jobs;
 mod proof;

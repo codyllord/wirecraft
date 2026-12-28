@@ -3,10 +3,12 @@
 //! `optimise` do the work. No MCP in here; the job store and tokens are in `server`.
 
 use crate::design::{self, check_freq, round, Design};
+use crate::explore::{self, SiteSpec};
 use model::{Mesh, Severity, Template};
 use nec::{Request, Sweep};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -24,6 +26,9 @@ pub enum JobKind {
     Sweep,
     /// Search template dimensions for the goals at one frequency.
     Optimise,
+    /// Solve every combination of given dimension values (and both feed ends between two
+    /// supports) and rank them.
+    Explore,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, PartialEq, Debug)]
@@ -74,10 +79,21 @@ pub struct JobSpec {
     /// past 3 (or past its start, if worse).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub goals: Vec<Goal>,
-    /// Optimise with the takeoff goal: [low, high] degrees above the horizon, holding at
-    /// least one multiple of 5.
+    /// Optimise with the takeoff goal, or explore to rank by it: [low, high] degrees above
+    /// the horizon, holding at least one multiple of 5. Explore without it ranks by the
+    /// share of power reaching the far field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub takeoff_deg: Option<[f64; 2]>,
+    /// Explore: frequencies to judge each variant at, MHz, at most 8.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub freqs_mhz: Vec<f64>,
+    /// Explore: values to try per dimension key, e.g. {"counterpoise_m": [1, 2, 4]}. Every
+    /// combination is solved, at most 64. Other dimensions stay as in the design.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub grid: BTreeMap<String, Vec<f64>>,
+    /// Explore: hang each variant between these supports, which sets its heights.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site: Option<SiteSpec>,
 }
 
 impl JobSpec {
@@ -167,9 +183,9 @@ fn variables(t: &Template, vary: &[String]) -> Result<Vec<usize>, String> {
     Ok(out)
 }
 
-fn template_of(d: &Design) -> Result<&Template, String> {
+pub fn template_of(d: &Design) -> Result<&Template, String> {
     d.template.as_ref().ok_or_else(|| {
-        "only designs from build_design can be optimised (a loaded file has wires, not \
+        "only designs from build_design can be optimised or explored (a loaded file has wires, not \
          template dimensions)"
             .into()
     })
@@ -179,6 +195,7 @@ fn template_of(d: &Design) -> Result<&Template, String> {
 pub fn plan(engine: &Path, d: &Design, spec: &JobSpec) -> Result<Plan, String> {
     let a = &d.antenna;
     match spec.kind {
+        JobKind::Explore => explore::plan(engine, d, spec),
         JobKind::Sweep => {
             let (sweep, count) = sweep_points(spec)?;
             let stop = sweep.stop_mhz();
@@ -632,6 +649,9 @@ mod tests {
             vary: Vec::new(),
             goals: Vec::new(),
             takeoff_deg: None,
+            freqs_mhz: Vec::new(),
+            grid: BTreeMap::new(),
+            site: None,
         }
     }
 

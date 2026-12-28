@@ -2,6 +2,7 @@
 
 use crate::components::{self, Component, Library, Proposal};
 use crate::design::{self, BuildDesign, Cut, Design, Format, OverlayName, ViewName};
+use crate::explore;
 use crate::jobs::{self, JobSpec, Plan};
 use crate::proof::{self, Ledger, Proved};
 use crate::site::{self, FitToSite};
@@ -92,7 +93,7 @@ pub enum Phase {
     Running,
     Done,
     Failed,
-    /// Stopped by cancel_job. A cancelled optimise still reports its best so far.
+    /// Stopped by cancel_job. A cancelled optimise or explore still reports what it has.
     Cancelled,
 }
 
@@ -148,7 +149,7 @@ pub struct JobStatus {
     pub phase: Phase,
     pub summary: String,
     pub est_seconds_max: f64,
-    /// Optimise: engine runs so far.
+    /// Optimise and explore: engine runs so far.
     #[schemars(schema_with = "design::maybe_count_schema")]
     pub trials_done: Option<u32>,
     pub elapsed_s: Option<f64>,
@@ -274,6 +275,7 @@ fn execute(
     designs: &Mutex<Designs>,
     ledger: &Mutex<Ledger>,
 ) -> Result<serde_json::Value, String> {
+    let mut finished = true;
     let (tool, mut value, keep) = match spec.kind {
         jobs::JobKind::Sweep => (
             "sweep",
@@ -285,13 +287,17 @@ fn execute(
             let moved = got.out.changes.iter().any(|c| c.from_m != c.to_m);
             ("optimise", json(&got.out)?, moved.then_some(got.design))
         }
+        jobs::JobKind::Explore => {
+            let got = explore::explore(engine, &spec.design_id, d, spec, cancel, progress)?;
+            finished = got.out.complete;
+            ("explore", json(&got.out)?, got.best)
+        }
     };
     // a stopped search is a partial result: replaying the spec would run it to the end
-    let stopped = spec.kind == jobs::JobKind::Optimise && cancel.load(Ordering::Relaxed);
-    let tool = if stopped {
-        "optimise (cancelled)"
-    } else {
-        tool
+    let tool = match spec.kind {
+        jobs::JobKind::Optimise if cancel.load(Ordering::Relaxed) => "optimise (cancelled)",
+        jobs::JobKind::Explore if !finished => "explore (cancelled)",
+        _ => tool,
     };
     let provenance = ledger.lock().map_err(|_| "ledger poisoned")?.record(
         tool,
@@ -725,7 +731,9 @@ impl Wirecraft {
     #[tool(
         description = "Plan a slow job and get its estimate before running anything: a \
         sweep (feed impedance and SWR from start_mhz to stop_mhz in step_mhz steps, at most \
-        201 points, two meshes) or an optimise (search a build_design design's template \
+        201 points, two meshes), an explore (compare listed choices: every combination of \
+        the values in `grid`, and with `site` both feed ends between two supports, at \
+        freqs_mhz, ranked by gain over takeoff_deg or by least loss) or an optimise (search a build_design design's template \
         lengths, `vary` by key, default the tuning lengths, for `goals` at freq_mhz). Times \
         one solve on the design to estimate. Impedance goals are refused where the feed \
         impedance does not converge (end-fed wires). Returns job_id and, when the job may \
@@ -794,7 +802,8 @@ impl Wirecraft {
         description = "Run a planned job: the job_id from plan_job and, if it gave one, its \
         confirm token (only after the user agreed). One job runs at a time. Waits up to \
         wait_s (default 20) for the result, then returns progress; poll job_status for the \
-        rest. An optimise stores its improved design as new_design_id."
+        rest. An optimise stores its improved design, and an explore its best \
+        variant, as new_design_id."
     )]
     async fn run_job(&self, Parameters(p): Parameters<RunJob>) -> Result<Json<JobStatus>, String> {
         let (spec, cancel, d) = {
@@ -859,8 +868,11 @@ impl Wirecraft {
                 match outcome {
                     Ok(v) => {
                         // a sweep cannot be stopped part way, so it always finishes
-                        let stopped =
-                            spec.kind == jobs::JobKind::Optimise && cancel.load(Ordering::Relaxed);
+                        let stopped = match spec.kind {
+                            jobs::JobKind::Sweep => false,
+                            jobs::JobKind::Optimise => cancel.load(Ordering::Relaxed),
+                            jobs::JobKind::Explore => v["complete"] == false,
+                        };
                         j.phase = if stopped {
                             Phase::Cancelled
                         } else {
@@ -898,7 +910,7 @@ impl Wirecraft {
 
     #[tool(
         description = "Stop a running job after its current engine run, or drop a planned \
-        one. A stopped optimise keeps and reports its best design so far."
+        one. A stopped optimise or explore keeps and reports its best design so far."
     )]
     async fn cancel_job(
         &self,
@@ -1157,7 +1169,7 @@ impl Wirecraft {
         receipt alone (its arguments, the whole design, nothing from memory) and compare \
         result hashes. reproduced=true means the same engine binary and wirecraft build \
         give byte-identical numbers. Same cost as the original call; job receipts \
-        (sweep, optimise) are refused here (replay those with `wirecraft-mcp verify` on the \
+        (sweep, optimise, explore) are refused here (replay those with `wirecraft-mcp verify` on the \
         server)."
     )]
     async fn verify_receipt(
@@ -1174,7 +1186,7 @@ impl Wirecraft {
             })?;
             (r, ledger.engine.clone())
         };
-        if matches!(receipt.tool.as_str(), "sweep" | "optimise") {
+        if matches!(receipt.tool.as_str(), "sweep" | "optimise" | "explore") {
             return Err(
                 "a job's replay costs the whole job again, without the user's yes: \
                         replay it with `wirecraft-mcp verify LEDGER RECEIPT` on the server"
