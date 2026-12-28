@@ -93,7 +93,7 @@ claude mcp add -s user wirecraft -- /path/to/wirecraft-mcp    # Claude Code; oth
 `-s user` makes it available in every folder; without it, Claude Code registers the server only
 for the folder the command was run from.
 
-Tools: `list_templates`, `describe_template`, `list_presets`, `build_design`, `load_design`,
+Tools: `list_templates`, `describe_template`, `list_presets`, `fit_to_site`, `build_design`, `load_design`,
 `analyze`, `pattern`, `render_design` (a picture like the app's 3D view, PNG or SVG, with the
 pattern or currents laid over), `export_design`; a `design_antenna` prompt; a `wirecraft://limits`
 resource.

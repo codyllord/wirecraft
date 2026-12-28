@@ -1,7 +1,7 @@
 # Driving wirecraft from an agent (MCP) — design
 
 Status: M1 and M1.5 (pictures) built 2026-12-02 (`crates/mcp`). M2 (jobs) and the proof layer
-built 2026-12-10. Component spec sheets built 2026-12-10. M3 started 2026-12-10: G4 takeoff angles done; G2 site, G3 multi-band next. M4 not started.
+built 2026-12-10. Component spec sheets built 2026-12-10. M3 started 2026-12-10: G4 takeoff angles and G2 `fit_to_site` done; `explore`, G3 multi-band next. M4 not started.
 
 Decided 2026-12-02: stdio transport now, streamable HTTP later; confirm threshold 5 s of
 estimated engine time; M1 before the end-fed fix.
@@ -77,7 +77,7 @@ model).
 | `list_templates` | kinds, what each is for, its parameters | none |
 | `describe_template(kind, freq_mhz)` | starting dimensions, which parameters are site-dependent and must be asked, defaults for the rest | none |
 | `list_presets` | soils (poor/average/good/salt water with εr, σ), cables, wire gauges, transformers | none |
-| `fit_to_site(kind, freq_mhz, site)` | place a template between supports (heights, spacing, which end fed); reports span needed, rope lengths, or why it does not fit | none |
+| `fit_to_site(kind, freq_mhz, heights, spacing)` | place an EFHW or dipole between two supports; returns dimensions for `build_design` and rope lengths, or why it does not fit and what would | none |
 | `build_design(...)` | turn template + site + station into a design id; runs geometry checks | none |
 | `analyze(design, freqs)` | one solve per frequency on two meshes: impedance, SWR, pattern peak, takeoff angle, loss budget, convergence | ~0.1–1 s |
 | `pattern(design, freq, cut)` | azimuth or elevation cut, gain at given elevations | ~0.1 s |
@@ -121,7 +121,11 @@ These are wirecraft changes, independent of MCP, and the MCP is only as grounded
   network-modelled transformer. Until then, `optimise` on an end-fed design refuses
   impedance goals and says why; pattern and loss goals are fine (they converge to 0.02 dB).
   Cody's NanoVNA readings of the real EFHW (phase 7) are the test case.
-- **G2 Site model.** Two supports with heights and spacing, a feed end, ropes. The EFHW
+- **G2 Site model (`fit_to_site` done 2026-12-27; `explore` not).** Rope, wire and rope in
+  one straight line between the attachment points (`model::Site`). EFHW hangs by the feed
+  support, the spare rope at the far end; dipole is centred and level at the lower support's
+  height. A misfit returns the longest wire and lowered attachments that fit, never putting
+  an end under 2.5 m. Was: two supports with heights and spacing, a feed end, ropes. The EFHW
   template only knows wire length and end heights. Straight wire only; say so.
 - **G3 Multi-frequency goals.** `opt` optimises at one frequency. A multiband EFHW needs a
   weighted cost across 7.1/14.1/21.2/28.5.
@@ -197,7 +201,7 @@ These are wirecraft changes, independent of MCP, and the MCP is only as grounded
    cannot be optimised. Not done: `explore`, `compare`, multi-frequency goals (G3).
 2b. **Proof layer (done, 2026-12-10):** see "Proving answers" below.
 2c. **Component spec sheets (done, 2026-12-10):** see below.
-3. **M3 site + goals:** G4 done; G2 `fit_to_site`, `explore`, G3 next.
+3. **M3 site + goals:** G4 and G2 `fit_to_site` done; `explore`, G3 next.
 3b. **Phase 7 measurements (started 2026-12-10):** `compare_measurement` (Touchstone `.s1p`
    text, `at` antenna or radio) simulates up to 41 points across the sweep's range on both
    meshes, carries them to the analyser's plane (through the transformer ratio, and the

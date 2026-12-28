@@ -104,6 +104,7 @@ fn lists_tools_prompt_and_limits() {
         "list_templates",
         "describe_template",
         "list_presets",
+        "fit_to_site",
         "build_design",
         "load_design",
         "analyze",
@@ -169,6 +170,35 @@ fn the_two_trees_efhw_end_to_end() {
         .tool("export_design", json!({"design_id": id, "format": "toml"}))
         .unwrap();
     assert!(exported["text"].as_str().unwrap().contains("RG-8X"));
+}
+
+#[test]
+fn a_site_fit_builds_and_its_receipt_replays() {
+    let mut s = Session::start();
+    let site = json!({
+        "kind": "efhw", "freq_mhz": 7.1,
+        "feed_support_height_m": 20, "far_support_height_m": 30, "spacing_m": 25
+    });
+    let fit = s.tool("fit_to_site", site).unwrap();
+    assert_eq!(fit["fits"], true);
+    let built = s
+        .tool(
+            "build_design",
+            json!({
+                "kind": "efhw", "freq_mhz": 7.1,
+                "dimensions": fit["placement"]["dimensions"]
+            }),
+        )
+        .unwrap();
+    let highest = built["highest_point_m"].as_f64().unwrap();
+    assert!(highest > 20.0 && highest < 30.0, "{highest}");
+    let verdict = s
+        .tool(
+            "verify_receipt",
+            json!({"receipt": fit["provenance"]["receipt"]}),
+        )
+        .unwrap();
+    assert_eq!(verdict["reproduced"], true, "{verdict}");
 }
 
 #[test]

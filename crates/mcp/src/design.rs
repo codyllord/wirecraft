@@ -23,7 +23,7 @@ pub fn kind_id(kind: Kind) -> &'static str {
     }
 }
 
-fn kind_of(id: &str) -> Result<Kind, String> {
+pub fn kind_of(id: &str) -> Result<Kind, String> {
     Kind::ALL
         .into_iter()
         .find(|&k| kind_id(k).eq_ignore_ascii_case(id))

@@ -4,6 +4,7 @@ use crate::components::{self, Component, Library, Proposal};
 use crate::design::{self, BuildDesign, Cut, Design, Format, OverlayName, ViewName};
 use crate::jobs::{self, JobSpec, Plan};
 use crate::proof::{self, Ledger, Proved};
+use crate::site::{self, FitToSite};
 use crate::{replay, text};
 use rmcp::handler::server::router::prompt::PromptRouter;
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -579,6 +580,22 @@ impl Wirecraft {
     async fn list_presets(&self) -> Result<Json<Proved<design::Presets>>, String> {
         let none = serde_json::json!({});
         self.prove("list_presets", &none, None, false, design::list_presets())
+    }
+
+    #[tool(
+        description = "Hang an efhw or dipole between two supports (trees, masts): from \
+        their attachment heights and the distance between them, whether the straight wire \
+        fits, the rope at each end, and the wire end heights as dimensions for \
+        build_design. If it does not fit: the longest wire that would, and attachment \
+        heights that make it fit. Swap the two heights to try feeding the other end. \
+        Geometry only; instant."
+    )]
+    async fn fit_to_site(
+        &self,
+        Parameters(q): Parameters<FitToSite>,
+    ) -> Result<Json<Proved<site::Fit>>, String> {
+        let out = site::fit_to_site(&q)?;
+        self.prove("fit_to_site", &q, None, false, out)
     }
 
     #[tool(

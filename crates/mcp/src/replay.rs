@@ -4,6 +4,7 @@ use crate::components::Parts;
 use crate::design::{self, BuildDesign, Cut};
 use crate::jobs::{self, JobKind, JobSpec};
 use crate::proof::{judge, EngineId, Receipt, Verdict};
+use crate::site;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::path::Path;
@@ -15,6 +16,7 @@ pub fn replayable(tool: &str) -> bool {
         tool,
         "describe_template"
             | "list_presets"
+            | "fit_to_site"
             | "build_design"
             | "load_design"
             | "analyze"
@@ -55,6 +57,10 @@ pub fn rerun(engine: &Path, r: &Receipt) -> Result<Value, String> {
             arg(&r.args, "freq_mhz")?,
         )?),
         "list_presets" => to_value(design::list_presets()),
+        "fit_to_site" => {
+            let q = serde_json::from_value(r.args.clone()).map_err(|e| e.to_string())?;
+            to_value(site::fit_to_site(&q)?)
+        }
         "build_design" => {
             let b: BuildDesign =
                 serde_json::from_value(r.args.clone()).map_err(|e| e.to_string())?;
