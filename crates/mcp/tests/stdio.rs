@@ -222,7 +222,7 @@ fn an_explore_ranks_a_site_and_its_receipt_replays_on_the_command_line() {
             }),
         )
         .unwrap();
-    assert_eq!(plan["engine_runs_max"], 8, "{plan}");
+    assert_eq!(plan["engine_runs_max"], 16, "{plan}");
     let mut status = s
         .tool(
             "run_job",
@@ -236,9 +236,9 @@ fn an_explore_ranks_a_site_and_its_receipt_replays_on_the_command_line() {
             .unwrap();
     }
     assert_eq!(status["phase"], "done", "{status}");
-    assert_eq!(status["trials_done"], 8);
+    assert_eq!(status["trials_done"], 16);
     let result = &status["result"];
-    assert_eq!(result["variants"].as_array().unwrap().len(), 4);
+    assert_eq!(result["variants"].as_array().unwrap().len(), 8);
     let best = result["new_design_id"].as_str().expect("a best design");
     s.tool(
         "export_design",

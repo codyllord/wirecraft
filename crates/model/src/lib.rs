@@ -8,7 +8,7 @@ mod template;
 use serde::{Deserialize, Serialize};
 
 pub use check::{check, Issue, Severity};
-pub use mesh::{wavelength_m, Mesh};
+pub use mesh::{wavelength_m, Mesh, MAX_SEGMENTS};
 pub use site::{Hang, Site};
 pub use template::{Field, Kind, Template};
 

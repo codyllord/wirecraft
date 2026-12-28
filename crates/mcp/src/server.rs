@@ -732,7 +732,7 @@ impl Wirecraft {
         description = "Plan a slow job and get its estimate before running anything: a \
         sweep (feed impedance and SWR from start_mhz to stop_mhz in step_mhz steps, at most \
         201 points, two meshes), an explore (compare listed choices: every combination of \
-        the values in `grid`, and with `site` both feed ends between two supports, at \
+        the values in `grid`, and with `site` both feed ends and both places for the spare rope, at \
         freqs_mhz, ranked by gain over takeoff_deg or by least loss) or an optimise (search a build_design design's template \
         lengths, `vary` by key, default the tuning lengths, for `goals` at freq_mhz). Times \
         one solve on the design to estimate. Impedance goals are refused where the feed \

@@ -4,6 +4,10 @@ use crate::{Antenna, Wire};
 
 /// Default segments per wavelength.
 const PER_WAVELENGTH: f64 = 40.0;
+/// More segments than this in one solve are refused. The solver's matrix takes 16 bytes per
+/// segment pair (under 0.6 GB here) and its time grows with the cube; without a limit, a
+/// mistyped length takes all of the machine's memory.
+pub const MAX_SEGMENTS: u64 = 6000;
 /// Segments shorter than this many radii break the thin-wire assumption.
 pub(crate) const MIN_LENGTH_PER_RADIUS: f64 = 8.0;
 

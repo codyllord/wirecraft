@@ -123,7 +123,7 @@ These are wirecraft changes, independent of MCP, and the MCP is only as grounded
   Cody's NanoVNA readings of the real EFHW (phase 7) are the test case.
 - **G2 Site model (done 2026-12-27: `fit_to_site`, `explore`).** Rope, wire and rope in
   one straight line between the attachment points (`model::Site`). EFHW hangs by the feed
-  support, the spare rope at the far end; dipole is centred and level at the lower support's
+  support with the spare rope at the far end, or the reverse (`spare_rope_at_feed`); dipole is centred and level at the lower support's
   height. A misfit returns the longest wire and lowered attachments that fit, never putting
   an end under 2.5 m. Was: two supports with heights and spacing, a feed end, ropes. The EFHW
   template only knows wire length and end heights. Straight wire only; say so.
@@ -203,7 +203,8 @@ These are wirecraft changes, independent of MCP, and the MCP is only as grounded
 2c. **Component spec sheets (done, 2026-12-10):** see below.
 3. **M3 site + goals:** G4 and G2 done; G3 next. `explore` (`crates/mcp/src/explore.rs`): up to 64
    combinations of `grid` values, with `site` hung by `fit_to_site` and fed from either
-   support, two-mesh solve per frequency. Score = mean over frequencies of the takeoff-band
+   support with the spare rope at either end (else the feed end gets the credit for what
+   sliding the wire uphill does), two-mesh solve per frequency. Score = mean over frequencies of the takeoff-band
    gain (best azimuth) or far-field share; unreliable variants rank last, scores within
    0.2 dB / 2 points are ties, SWR is null where it does not converge. Directions are given in
    one site frame for both feed ends.

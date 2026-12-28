@@ -178,12 +178,37 @@ pub fn check(antenna: &Antenna, mesh: &Mesh, freq_mhz: f64) -> Vec<Issue> {
         return out.0;
     }
     let wavelength = wavelength_m(freq_mhz);
+    let total: u64 = mesh.segments.iter().map(|&n| u64::from(n)).sum();
+    if total > crate::MAX_SEGMENTS {
+        out.error(format!(
+            "{total} segments, limit {}: too large to solve. Check the lengths and frequency",
+            crate::MAX_SEGMENTS
+        ));
+    }
     for (w, &n) in antenna.wires.iter().zip(&mesh.segments) {
         check_segments(w, n, wavelength, &mut out);
         check_ground(antenna, w, wavelength, &mut out);
     }
     geometry::check_pairs(antenna, mesh, &mut out);
     out.0
+}
+
+#[cfg(test)]
+mod size_tests {
+    use crate::{check, Ground, Kind, Mesh, Severity, Template};
+
+    #[test]
+    fn a_mistyped_length_is_an_error_not_an_engine_run() {
+        let mut t = Template::sized(Kind::Dipole, 7.1);
+        for length in [2.0e4, 1.0e9, 1.0e12] {
+            *t.lengths_mut()[0].1 = length;
+            let a = t.build(Ground::default(), None);
+            let issues = check(&a, &Mesh::new(&a, 7.1), 7.1);
+            assert!(issues
+                .iter()
+                .any(|i| i.severity == Severity::Error && i.to_string().contains("too large")));
+        }
+    }
 }
 
 #[cfg(test)]

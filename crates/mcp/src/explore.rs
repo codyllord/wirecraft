@@ -4,7 +4,7 @@
 use crate::design::{self, check_freq, kind_id, pct, round, Design};
 use crate::jobs::{template_of, JobSpec, Plan, CONFIRM_SECONDS};
 use crate::site::{fit_to_site, FitToSite};
-use model::{Kind, Template};
+use model::{Kind, Severity, Template};
 use nec::Convergence;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -20,8 +20,9 @@ const TIE_PCT: f64 = 2.0;
 /// Two supports to hang an efhw or dipole between, as fit_to_site takes them.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
 pub struct SiteSpec {
-    /// Attachment height at the fed end, m. If the heights differ, an efhw is also tried
-    /// fed from the other support.
+    /// Attachment height at the fed end, m. If the heights differ, an efhw is tried fed
+    /// from either support, and with the spare rope at either end of the wire: up to four
+    /// variants per combination.
     pub feed_support_height_m: f64,
     pub far_support_height_m: f64,
     /// Ground distance between the supports, m.
@@ -60,6 +61,10 @@ pub struct VariantOut {
     /// With a site: true if fed from the far support instead of the feed support.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fed_from_far_support: Option<bool>,
+    /// With a site: true if the spare rope is at the fed end, so the wire is pulled up to
+    /// the other support (fit_to_site's spare_rope_at_feed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spare_rope_at_feed: Option<bool>,
     /// Mean over the frequencies of what the job ranks by.
     pub score: f64,
     /// Too close to the best to call (within 0.2 dB, or 2 points of far-field share).
@@ -97,9 +102,17 @@ pub struct Explored {
     pub best: Option<Design>,
 }
 
+/// How a variant hangs between the supports.
+#[derive(Clone, Copy, PartialEq)]
+struct Hung {
+    /// Fed from the far support.
+    swapped: bool,
+    spare_at_feed: bool,
+}
+
 struct Variant {
     dimensions: BTreeMap<String, f64>,
-    swapped: Option<bool>,
+    hung: Option<Hung>,
     template: Template,
 }
 
@@ -116,10 +129,13 @@ struct Grid {
     takeoff: Option<opt::Takeoff>,
 }
 
-fn describe(dims: &BTreeMap<String, f64>, swapped: Option<bool>) -> String {
+fn describe(dims: &BTreeMap<String, f64>, hung: Option<Hung>) -> String {
     let mut parts: Vec<String> = dims.iter().map(|(k, v)| format!("{k} {v}")).collect();
-    if swapped == Some(true) {
+    if hung.is_some_and(|h| h.swapped) {
         parts.push("fed from the far support".into());
+    }
+    if hung.is_some_and(|h| h.spare_at_feed) {
+        parts.push("spare rope at the feed".into());
     }
     parts.join(", ")
 }
@@ -167,6 +183,13 @@ fn check(d: &Design, spec: &JobSpec) -> Result<Option<opt::Takeoff>, String> {
     if let Some((k, _)) = spec.grid.iter().find(|(_, v)| v.is_empty()) {
         return Err(format!("grid {k}: no values"));
     }
+    let twice = |v: &[f64]| (1..v.len()).any(|i| v[..i].contains(&v[i]));
+    if let Some((k, _)) = spec.grid.iter().find(|(_, v)| twice(v)) {
+        return Err(format!("grid {k}: a value is given twice"));
+    }
+    if twice(&spec.freqs_mhz) {
+        return Err("freqs_mhz: a frequency is given twice".into());
+    }
     // counted before anything is built, so a huge grid costs nothing
     let size = spec
         .grid
@@ -199,36 +222,53 @@ fn grid(d: &Design, spec: &JobSpec) -> Result<Grid, String> {
             return Err(format!("{k} comes from the site: leave it out of the grid"));
         }
     }
-    let ends: Vec<Option<bool>> = match &spec.site {
-        None => vec![None],
-        Some(s) => {
-            let both = base.kind() == Kind::Efhw
-                && !s.keep_feed_end
-                && s.feed_support_height_m != s.far_support_height_m;
-            if both {
-                vec![Some(false), Some(true)]
-            } else {
-                vec![Some(false)]
-            }
-        }
+    let as_given = Hung {
+        swapped: false,
+        spare_at_feed: false,
     };
-    let (mut variants, mut skipped) = (Vec::new(), Vec::new());
+    let ways: Vec<Option<Hung>> = match &spec.site {
+        None => vec![None],
+        // at equal heights every way is the same antenna, moved or turned round
+        Some(s)
+            if base.kind() != Kind::Efhw || s.feed_support_height_m == s.far_support_height_m =>
+        {
+            vec![Some(as_given)]
+        }
+        Some(s) => [(false, false), (false, true), (true, false), (true, true)]
+            .into_iter()
+            .filter(|&(swapped, _)| !(swapped && s.keep_feed_end))
+            .map(|(swapped, spare_at_feed)| {
+                Some(Hung {
+                    swapped,
+                    spare_at_feed,
+                })
+            })
+            .collect(),
+    };
+    let (mut variants, mut skipped): (Vec<Variant>, Vec<Skipped>) = (Vec::new(), Vec::new());
     for choice in combinations(&spec.grid) {
-        for &swapped in &ends {
+        for &hung in &ways {
             let mut dims = base_dims.clone();
             dims.extend(choice.clone());
-            let why = match place(base, &mut dims, spec.site.as_ref(), swapped)? {
+            let why = match place(base, &mut dims, spec.site.as_ref(), hung)? {
                 Some(problem) => Err(problem),
                 None => build(d, base, &dims, &spec.freqs_mhz),
             };
             match why {
-                Ok(template) => variants.push(Variant {
-                    dimensions: dims,
-                    swapped,
-                    template,
-                }),
+                // with no spare rope, both places for it are the same
+                Ok(template) => {
+                    let end = |h: Option<Hung>| h.map(|h| h.swapped);
+                    let same = |v: &Variant| v.dimensions == dims && end(v.hung) == end(hung);
+                    if !variants.iter().any(same) {
+                        variants.push(Variant {
+                            dimensions: dims,
+                            hung,
+                            template,
+                        });
+                    }
+                }
                 Err(why) => skipped.push(Skipped {
-                    variant: describe(&choice, swapped),
+                    variant: describe(&choice, hung),
                     why,
                 }),
             }
@@ -240,8 +280,8 @@ fn grid(d: &Design, spec: &JobSpec) -> Result<Grid, String> {
     }
     if variants.len() > MAX_VARIANTS {
         return Err(format!(
-            "{} variants with both feed ends; at most {MAX_VARIANTS}: give fewer values, or \
-             keep_feed_end",
+            "{} variants, counting feed ends and rope positions; at most {MAX_VARIANTS}: \
+             give fewer values, or keep_feed_end",
             variants.len()
         ));
     }
@@ -257,11 +297,13 @@ fn place(
     base: &Template,
     dims: &mut BTreeMap<String, f64>,
     site: Option<&SiteSpec>,
-    swapped: Option<bool>,
+    hung: Option<Hung>,
 ) -> Result<Option<String>, String> {
-    let Some(s) = site else { return Ok(None) };
+    let (Some(s), Some(hung)) = (site, hung) else {
+        return Ok(None);
+    };
     let (mut feed, mut far) = (s.feed_support_height_m, s.far_support_height_m);
-    if swapped == Some(true) {
+    if hung.swapped {
         (feed, far) = (far, feed);
     }
     let wire = dims.get("wire_length_m").or_else(|| dims.get("length_m"));
@@ -275,6 +317,7 @@ fn place(
         wire_m: wire.copied(),
         end_rope_m: s.end_rope_m,
         counterpoise_m: dims.get("counterpoise_m").copied(),
+        spare_rope_at_feed: hung.spare_at_feed,
     })?;
     Ok(match fit.placement {
         Some(p) => {
@@ -300,7 +343,12 @@ fn build(
     }
     let a = d.rebuild(&t);
     for &f in freqs {
-        design::geometry(&a, f)?;
+        let (mesh, _) = design::geometry(&a, f)?;
+        // refuse now what the finer mesh would refuse half way through the job
+        let fine = model::check(&a, &mesh.refined(), f);
+        if let Some(e) = fine.iter().find(|i| i.severity == Severity::Error) {
+            return Err(format!("{f} MHz, finer mesh: {e}"));
+        }
     }
     Ok(t)
 }
@@ -342,8 +390,12 @@ pub fn plan(engine: &Path, d: &Design, spec: &JobSpec) -> Result<Plan, String> {
             format!("{k} ({})", values.join(", "))
         })
         .collect();
-    if g.variants.iter().any(|v| v.swapped == Some(true)) {
+    let hung_so = |f: fn(Hung) -> bool| g.variants.iter().any(|v| v.hung.is_some_and(f));
+    if hung_so(|h| h.swapped) {
         varies.push("which support the feed is at".into());
+    }
+    if hung_so(|h| h.spare_at_feed) {
+        varies.push("which end the spare rope is at".into());
     }
     if varies.is_empty() {
         varies.push("nothing: one variant".into());
@@ -449,10 +501,10 @@ pub fn explore(
                 break 'grid;
             }
             let c = nec::converge(engine, &a, f)
-                .map_err(|e| format!("{}, {f} MHz: {e}", describe(&v.dimensions, v.swapped)))?;
+                .map_err(|e| format!("{}, {f} MHz: {e}", describe(&v.dimensions, v.hung)))?;
             runs += 2;
             progress(runs);
-            let (row, score) = judge(d, &c, f, v.swapped == Some(true), g.takeoff)?;
+            let (row, score) = judge(d, &c, f, v.hung.is_some_and(|h| h.swapped), g.takeoff)?;
             results.push(row);
             total += score;
         }
@@ -460,7 +512,8 @@ pub fn explore(
         done.push((
             VariantOut {
                 dimensions: v.dimensions.clone(),
-                fed_from_far_support: v.swapped,
+                fed_from_far_support: v.hung.map(|h| h.swapped),
+                spare_rope_at_feed: v.hung.map(|h| h.spare_at_feed),
                 score,
                 ties_with_best: false,
                 reliable: results.iter().all(|r| r.reliable),
@@ -493,7 +546,7 @@ pub fn explore(
         let ties = done.iter().filter(|(v, _)| v.ties_with_best).count();
         if ties > 0 {
             notes.push(format!(
-                "{ties} other variants are too close to the best to tell apart: choose among \
+                "{ties} of the other variants cannot be told apart from the best: choose among \
                  them by what is easiest to put up"
             ));
         }
@@ -562,7 +615,7 @@ fn kept(id: &str, d: &Design, v: &Variant) -> Design {
             .collect();
     assumptions.push(format!(
         "best of the variants explored from {id}: {}",
-        describe(&v.dimensions, v.swapped)
+        describe(&v.dimensions, v.hung)
     ));
     Design {
         antenna: d.rebuild(&v.template),
@@ -639,7 +692,7 @@ mod tests {
         });
         let s = spec(json!({"site": site, "takeoff_deg": [15, 30]}));
         let got = run(&d, &s);
-        assert_eq!(got.out.variants.len(), 2);
+        assert_eq!(got.out.variants.len(), 4);
         assert!(got.out.notes.iter().any(|n| n.contains("trim")));
         // a counterpoise that makes no difference is not worth taking further
         let s2 = spec(json!({
@@ -654,6 +707,9 @@ mod tests {
                 v.dimensions["feed_height_m"] > v.dimensions["far_end_height_m"],
                 swapped
             );
+            // the wire is pulled up when the spare rope is at its lower end
+            let highest = v.dimensions["feed_height_m"].max(v.dimensions["far_end_height_m"]);
+            assert_eq!(highest > 14.5, v.spare_rope_at_feed.unwrap() != swapped);
             assert!(v.results[0].swr_at_feed.is_none());
             // the direction claimed has the gain claimed, in the variant's own frame
             let mut t = d.template.clone().unwrap();
@@ -686,6 +742,12 @@ mod tests {
         assert!(err(json!({"freqs_mhz": []})).contains("freqs_mhz"));
         assert!(err(json!({"grid": {"height": [3]}})).contains("unknown dimension"));
         assert!(err(json!({"grid": {"wire_length_m": []}})).contains("no values"));
+        assert!(err(json!({"grid": {"counterpoise_m": [2, 2]}})).contains("twice"));
+        assert!(err(json!({"freqs_mhz": [7.1, 7.1]})).contains("twice"));
+        // fine on the first mesh, too large on the second
+        let long = json!({"grid": {"length_m": [4000]}});
+        let e = grid(&base("dipole"), &spec(long)).err().unwrap();
+        assert!(e.contains("finer mesh") && e.contains("too large"), "{e}");
         assert!(err(json!({"goals": ["gain"]})).contains("optimise"));
         assert!(err(json!({"takeoff_deg": [0, 20]})).contains("null"));
         let many: Vec<f64> = (0..65).map(|i| 15.0 + 0.1 * f64::from(i)).collect();
