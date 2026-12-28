@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `fit_to_site` MCP tool: hang an EFHW or dipole between two supports from their heights and
+  spacing. Gives wire end heights for `build_design` and the rope at each end, or the longest
+  wire that fits and attachment heights that would make it fit
+
 - Takeoff angle vs distance: `analyze` gives each elevation's one-hop ground distance with
   `layer_km` (300 for F2), and the app lists where 5-45° land under the elevation plot.
   Geometry only (`rf::hop`), not a propagation forecast

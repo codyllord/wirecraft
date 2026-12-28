@@ -10,6 +10,7 @@ mod proof;
 mod render;
 mod replay;
 mod server;
+mod site;
 mod text;
 mod viewer;
 

@@ -13,7 +13,9 @@ that wirecraft could not pin it down and why (the warnings say).
 3. Every result lists `assumptions`: inputs the user did not give. Tell the user what was \
 assumed, and ask about any marked as a site choice before treating a design as theirs.
 4. Before building a design, call describe_template and ask the user, in one grouped round, \
-for whatever it lists under ask_user that the request did not answer. Offer the defaults.
+for whatever it lists under ask_user that the request did not answer. Offer the defaults. \
+For a wire between two supports, get its end heights from fit_to_site: support heights are \
+not wire heights.
 5. Read wirecraft://limits before advising on anything it covers.
 6. The server may run on another computer: file paths in load_design, export_design and \
 render_design's save_to are on the server's machine. To bring in the user's file, pass its \
@@ -101,7 +103,10 @@ frequency. Read wirecraft://limits.
 3. Ask the user, in ONE grouped message, for every ask_user item and site-dependent \
 dimension the request did not settle. Offer the default for each so they can just say \
 'defaults are fine'. Do not run anything else before they answer.
-4. build_design with what they gave. Check the summary: horizontal_span_m, heights and \
+4. For a wire between two supports, fit_to_site with their heights and spacing, then \
+build_design with the dimensions it returns. If it does not fit, give the user its \
+longest wire and alternatives and let them choose. Otherwise build_design with what they \
+gave. Check the summary: horizontal_span_m, heights and \
 assumptions. If the geometry cannot fit their site, say so and why, with the numbers. \
 render_design (view side for a sloping wire, oblique otherwise) so the user can see it.
 5. analyze at the frequencies that matter (at most 8 per call). When the user's goal is \

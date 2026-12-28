@@ -2,12 +2,14 @@
 
 mod check;
 mod mesh;
+mod site;
 mod template;
 
 use serde::{Deserialize, Serialize};
 
 pub use check::{check, Issue, Severity};
 pub use mesh::{wavelength_m, Mesh};
+pub use site::{Hang, Site};
 pub use template::{Field, Kind, Template};
 
 /// Conductivity of copper wire, S/m.
